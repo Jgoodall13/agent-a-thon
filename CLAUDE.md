@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This project uses [AGENTS.md](./AGENTS.md) as the single source of truth for coding agent instructions. The import below loads it into Claude Code's context.
+**This file is the source of truth for this project.** Make changes here. [AGENTS.md](./AGENTS.md) comes from the azd template and is imported below as baseline Foundry/azd guidance only; where the two disagree, this file wins.
 
 @AGENTS.md
 
@@ -86,6 +86,18 @@ azd ai agent doctor                   # setup / RBAC / permission problems
 - Structured outputs (Pydantic) between nodes. No passing free text when a schema fits.
 - Small commits; get one node working before starting the next.
 - Ask before changing `azure.yaml` model/deployment settings or anything that triggers Azure provisioning.
+
+## Known issues and workarounds
+- **gpt-6.2-sol + Foundry *project* Responses route is broken (found 2026-12-03).** `POST {project_endpoint}/openai/v1/responses` returns HTTP 200 with `output: []` (and rejects `reasoning.effort`). The account route (`https://aif-agent-a-thon.openai.azure.com/openai/v1/responses`) works, and so does Chat Completions on the project route. Symptom: every agent returns empty text, so the next workflow node fails with `Messages are required for chat completions`.
+  - Workaround in `main.py`: agents use `OpenAIChatCompletionClient` built on `AIProjectClient(...).get_openai_client()` instead of `FoundryChatClient`. Same endpoint and Entra auth; the hosted server still speaks the Responses protocol to callers.
+  - Revisit before relying on Responses-only features (hosted tools such as file search or web search). Quick re-test: call `responses.create` on the project route and check that `output` is non-empty; if it is, switch back to `FoundryChatClient`.
+- **The deployed agent's identity needs `Foundry User` at project scope; `azd deploy` does not grant it.** Locally the agent runs as you; hosted, it runs as its own Entra agent identity (`aif-agent-a-thon-proj-agent-a-thon-agent-framework-workflows-responses-AgentIdentity`, principal `e38ff116-14c4-448a-8279-2e08282cbf08`; check with `azd ai agent show <name> --output json` → `instance_identity.principal_id`). Without the role, the playground fails with `401 PermissionDenied ... lacks the required data action .../chat/completions/action`. Grant once per agent; new versions reuse the identity, but re-grant if the agent is deleted and recreated:
+  ```powershell
+  $sub = az account show --query id -o tsv
+  az role assignment create --assignee-object-id <principal_id> --assignee-principal-type ServicePrincipal --role "Foundry User" --scope "/subscriptions/$sub/resourceGroups/Agent-A-Thon/providers/Microsoft.CognitiveServices/accounts/aif-agent-a-thon/projects/proj-agent-a-thon"
+  ```
+  Later, the same identity will need roles on Blob Storage and AI Search too.
+- `azd ai agent run` local logs show a `ConnectTimeout` to `169.254.169.254`. That's the telemetry library checking whether it runs on an Azure VM; harmless off Azure.
 
 ## Known outdated info (don't follow it)
 - **Foundry portal Workflows (visual designer) retired Dec 1, 2026.** Existing workflows are view-only. Build workflows in MAF code. Event slides may still show the old designer.

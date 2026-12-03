@@ -3,9 +3,10 @@
 import os
 
 from agent_framework import Agent, AgentExecutor, WorkflowBuilder
-from agent_framework.foundry import FoundryChatClient
+from agent_framework.openai import OpenAIChatCompletionClient
 from agent_framework_foundry_hosting import ResponsesHostServer
-from azure.identity import DefaultAzureCredential
+from azure.ai.projects.aio import AIProjectClient
+from azure.identity.aio import DefaultAzureCredential
 from dotenv import load_dotenv
 
 # Load environment variables from .env file
@@ -13,10 +14,20 @@ load_dotenv()
 
 
 def main():
-    client = FoundryChatClient(
-        project_endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"],
-        model=os.environ["AZURE_AI_MODEL_DEPLOYMENT_NAME"],
+    # WORKAROUND (2026-12-03): the Foundry *project* Responses API route returns an empty
+    # `output: []` for gpt-6.2-sol (the account-level route works fine). FoundryChatClient
+    # uses that route, so every agent replied with nothing and the next agent in the chain
+    # failed with "Messages are required for chat completions".
+    # Chat Completions on the same project route works, keeps the same Entra auth, and the
+    # hosted server still speaks the Responses protocol to callers. Swap back to
+    # `agent_framework.foundry.FoundryChatClient` once Foundry fixes the project route.
+    project_client = AIProjectClient(
+        endpoint=os.environ["FOUNDRY_PROJECT_ENDPOINT"],
         credential=DefaultAzureCredential(),
+    )
+    client = OpenAIChatCompletionClient(
+        model=os.environ["AZURE_AI_MODEL_DEPLOYMENT_NAME"],
+        async_client=project_client.get_openai_client(),
     )
 
     writer_agent = Agent(
@@ -54,7 +65,7 @@ def main():
             start_executor=writer_executor,
             # Limiting the output to only the final formatted result.
             # If this is not set, all intermediate results will be included in the output.
-            output_executors=[format_executor],
+            output_from=[format_executor],
         )
         .add_edge(writer_executor, legal_executor)
         .add_edge(legal_executor, format_executor)
