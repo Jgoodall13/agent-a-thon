@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "microsoft-foundry": {
+      "commit": "38835a02bce7ef1461a27a93e06e7f534dea3aca",
+      "computedHash": "0f04ba0bc860489c2e3aa6949ff4f6ac37aaf40a481e7621802dd61644659db0",
+      "skillPath": "skills/microsoft-foundry/SKILL.md",
+      "source": "microsoft/azure-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
