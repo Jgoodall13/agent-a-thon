@@ -6,7 +6,20 @@
 
 # Agent-a-thon: New Product Onboarding Pipeline
 
+> **Direction change (2026-12-03), pending Jacob's sign-off: "ERP Integrator."** Partner API contract → reviewed, tested integration code in a PR, tracked on a GitHub Project, with HITL. Stack: Dynamics 365 Business Central + GitHub (code, PRs, CI, Projects) + Foundry toolbox (AI Search, GitHub MCP, Outlook). Full plan: [docs/erp-integrator-plan.md](docs/erp-integrator-plan.md). Once approved, it replaces the polo-mockup scenario below. The workflow skeleton in `pipeline/` carries over.
+
 Microsoft Agent-a-thon entry (Level 3 Architect track, "Build production-grade agents on Microsoft technologies"). Prototype day: Dec 3, 2026. About 10 hours of build time after that. Submission is about a week out. The goal is a real business tool, not a demo toy. It should also be fun to build.
+
+## Submission (full text: [docs/guidelines.txt](docs/guidelines.txt))
+Deliverables: **a document (PDF or Word)** covering solution design, agent architecture, observability, evaluation and workflow, plus **a short recorded presentation**: a demo, the decisions made, and how the course concepts took it from prototype idea to production-ready architecture. Use diagrams and screenshots. Keep it all fictional (Northwind); no confidential info on screen.
+
+The guidelines ask for a design; a working, deployed agent is our edge. Checklist, and where each item comes from:
+- [ ] Business problem, **intended users** (sales rep submits, art lead approves, dev team receives the package), at least 2 specialised agents, the tools/data each agent uses, **why multi-agent beats a single agent**, how information flows. Sources: "The business problem", "Architecture", `pipeline/workflow.py` diagram.
+- [ ] **Observability**: which traces and metrics we collect, and how they help diagnose and improve. Plan: per-node spans to App Insights (`aif-agent-a-thon-appinsights` already exists), latency/tokens per node, review rounds, approval/rejection rate and reasons.
+- [ ] **Evaluation**: dataset plus criteria from their list (groundedness, task adherence, tool usage, safety, ...), wired into the dev lifecycle (CI). See "Evals" below.
+- [ ] **Governance and reliability**: consistent outputs (structured outputs, deterministic compositing), safe behaviour (guardrails, HITL gate), maintainability, grounding through RAG and tools.
+- [ ] **End-to-end workflow**: the sequence, what's passed between agents, tool calls and retrieval, the final output, and how it's deployed, monitored, evaluated and improved.
+- Video material to keep collecting as we go: the prototype-to-production story (template → gpt-6.2-sol Responses bug → agent-identity RBAC → stubbed graph → real nodes), with screenshots.
 
 ## Roles
 - **Jacob**: architect and engineer. Makes the calls.

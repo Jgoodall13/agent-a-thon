@@ -1,0 +1,52 @@
+1/3
+Step 1: Design your AI solution
+Choose a realistic business scenario that could benefit from an AI-powered workflow. Examples include operational monitoring, customer support, claims processing, service desk automation, manufacturing diagnostics, or another professional use case relevant to your experience.
+
+Define:
+1. The business problem you want to solve.
+2. The intended users of the solution.
+3. At least two specialised agents with distinct responsibilities.
+4. The tools, data sources, or knowledge bases that each agent will use.
+5. Why a multi-agent approach is more effective than a single-agent solution.
+
+Your design should clearly show how information will flow between agents and how they contribute to solving the overall problem.
+
+2/3
+Step 2: Create a production-readiness plan
+Using the concepts from the course, explain how you would make your solution reliable, measurable, and trustworthy.
+
+Include:
+1. Observability strategy
+
+Describe what traces and monitoring metrics you would collect.
+Explain how these insights would help diagnose issues and improve performance.
+2. Evaluation strategy
+
+Define an evaluation dataset or testing approach.
+Select evaluation criteria such as coherence, relevance, groundedness, task adherence, safety, fluency, or tool usage.
+Explain how evaluation would be integrated into the ongoing development lifecycle.
+3. Governance and reliability
+
+Describe how you would ensure consistent outputs, safe behaviour, and maintainability.
+Explain how knowledge sources and tools help ground agent responses.
+
+3/3
+Step 3: Design the end-to-end workflow
+Create a workflow that demonstrates how your agents collaborate to deliver a business outcome.
+
+Your workflow should include:
+1. The sequence of agent interactions.
+2. The information passed between agents.
+3. Any tool calls or knowledge retrieval steps.
+4. The final output delivered to the user or business process.
+5. How the workflow could be deployed, monitored, evaluated, and improved over time.
+
+Present your work
+
+Submit:
+
+A document (PDF or Word) describing your solution design, agent architecture, observability strategy, evaluation approach, and workflow.
+A short recorded presentation demonstrating your proposed solution, explaining the decisions you made, and reflecting on how the course concepts helped you move from a prototype idea to a production-ready architecture.
+Use diagrams, workflow illustrations, screenshots, or architectural sketches where appropriate to support your explanation.
+
+Important: If your use case is based on your real work, you may use genuine organisational information. However, take care not to display confidential, personal, or sensitive information in your video, screenshots, or shared materials. If your agent contains internal knowledge sources, avoid sharing it publicly unless it complies with your organisation's policies. Always follow your organisation's data protection and information-sharing guidelines.
