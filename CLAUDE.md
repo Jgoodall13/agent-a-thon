@@ -25,6 +25,8 @@ The guidelines ask for a design; a working, deployed agent is our edge. Checklis
 ## Roles
 - **Jacob**: architect and engineer. Makes the calls.
 - **Claude Code (you)**: writes and fixes code in this repo.
+  - When you notice something that should change, or something cool worth adding, go ahead and do it, then say what you did. Jacob would rather step back from a change than miss it.
+  - The goal is a working demo submitted to the Agent-a-thon. Prefer improvements that serve the demo, evals or the write-up over new features.
 - **Claude (desktop)**: PM and architecture sounding board. Keeps the plan and the diagram.
 
 If something here conflicts with what Jacob says in session, Jacob wins. Update this file when a decision changes.
@@ -87,7 +89,8 @@ azd ai agent doctor                   # setup / RBAC / permission problems
 4. ✅ Setup: BC trial in the Foundry tenant (2026-12-03); MAF 1.26 + orchestrations (2026-12-04).
 5. **Phase 0a, unblock analysis:**
    - Done (2026-12-05): BC MCP server, read-only configuration `erp-analyst-readonly`, the delegated Entra app, and the auth spike (option 2 proven locally).
-   - Still to do: Fabrikam contract + KB docs, Search index, the service-to-service app, and hosted BC MCP auth (plan §7).
+   - Done (2026-12-07): Fabrikam contract + 5 KB docs in `data/`.
+   - Still to do: Search service + index, the service-to-service app, and hosted BC MCP auth (plan §7).
    - The `bc_metadata` tool is now only a fallback.
 6. **Phase 1, analysis agents:** `intake`, `contract_analyst`, `erp_analyst`, `integration_planner`.
 7. **Phase 2, build + review:** `builder` ×N, `review_panel` on `GroupChatBuilder`.
@@ -98,6 +101,8 @@ azd ai agent doctor                   # setup / RBAC / permission problems
 
 ## Code layout and how the patterns are wired
 **The code is still the polo-mockup stub graph** (proven pattern skeleton). Phase 1 renames the nodes and models to the ERP Integrator graph and makes them real one at a time.
+- `data/` (repo root): the agent's inputs, all fictional. `partners/fabrikam-logistics/` holds the demo contract and onboarding request. `kb/` holds the master copies of the 5 CRONUS knowledge-base docs; they're uploaded to Blob, which is Azure AI Search's knowledge source, and cited as `doc#section`. `data/README.md` lists what a correct Fabrikam analysis should find. **Keep `kb/bc-api-playbook.md` in step with what the live BC schema shows.**
+- `spikes/`: throwaway proofs (`bc_mcp_probe.py`). Not imported by the agent.
 - `main.py`: serves `pipeline.build_pipeline_agent()` with `ResponsesHostServer`. Nothing else.
 - `pipeline/models.py`: one Pydantic model per hop. **Every model must be passed to `register_checkpoint_type`**, or restoring a checkpoint (e.g. resuming after human approval) fails in the restricted unpickler.
 - `pipeline/nodes.py`: one `Executor` per node. Currently stubs with fake data and no model calls.
@@ -120,6 +125,8 @@ azd ai agent doctor                   # setup / RBAC / permission problems
 - Keep the workflow graph readable. Each agent's job should be obvious from the node name.
 - Structured outputs (Pydantic) between nodes. No passing free text when a schema fits.
 - Small commits; get one node working before starting the next.
+- **Solo project: work directly on `main`. No feature branches, no PRs for this repo.** (The agent's own output repo, `cronus-integrations`, still uses PRs; that's the product.)
+- **Claude Code may commit and push to `main` as it sees fit** (Jacob, 2026-12-07). Before every push, scan the diff for the tenant ID, the BC MCP client ID and the work account's sign-in name (values are in `.env`).
 - Ask before changing `azure.yaml` model/deployment settings or anything that triggers Azure provisioning.
 
 ## Known issues and workarounds
@@ -136,7 +143,7 @@ azd ai agent doctor                   # setup / RBAC / permission problems
   - **Connection:** a delegated token for the work account, with scope `https://mcp.businesscentral.dynamics.com/Financials.ReadWrite.All`, plus the headers `TenantId`, `EnvironmentName`, `Company` and `ConfigurationName`. All the values are in the root `.env`.
   - **400 "MCP Configuration named ... was not found or not active":** the name doesn't match exactly, or the configuration isn't validated and Active (BC page 8350).
   - **Without `ConfigurationName`, the server uses the default configuration,** which exposes every read-only API. Always send the header.
-  - **Connections fail intermittently** (`ConnectError`/`ConnectTimeout`, about 1 in 4 from the dev machine). Retry with backoff.
+  - **Connections fail intermittently** (`ConnectError`/`ConnectTimeout`, about 1 in 4 from the dev machine), sometimes mid-session after a good `initialize`. Retry each tool call with backoff, reconnecting the session if needed.
   - **Required arguments** the tool descriptions don't stress:
     - `bc_actions_search` needs `SearchMode` (`keyword`|`semantic`) and an `ActionType` array.
     - `bc_data_find_tables` needs `searchMode`.

@@ -34,7 +34,7 @@ It's a real problem: Jacob builds these by hand today in NetSuite. Typical work 
 ## 3. Fictional cast (no real company data anywhere)
 
 - **CRONUS USA, Inc.**: us. It's Business Central's standard demo company, with about 20 sales orders, customers and items. The BC screens in the demo show CRONUS, so the story does too. **Don't rename the BC company.**
-- **Fabrikam Logistics**: the new 3PL partner in the demo. Their contract is `fabrikam-logistics.openapi.yaml`, which we write.
+- **Fabrikam Logistics**: the new 3PL partner in the demo. Their contract is [`data/partners/fabrikam-logistics/fabrikam-logistics.openapi.yaml`](../data/partners/fabrikam-logistics/fabrikam-logistics.openapi.yaml) (written Dec 7), and the message that starts a run is [`onboarding-request.md`](../data/partners/fabrikam-logistics/onboarding-request.md). The expected findings (mappings, the gap, the open question, the traps) are in [`data/README.md`](../data/README.md).
 - **4–6 more fictional 3PLs** for the eval set (e.g. Contoso Freight, Tailspin Fulfillment). Each has different auth, naming, pagination and payload styles, plus planted defects.
 
 ## 4. The integration being built (demo scenario)
@@ -54,7 +54,15 @@ Auth: the partner sends an API key header. The generated code is a small **Pytho
 - The v2.0 `salesOrders` (page 30028) and `salesShipments` (page 30062) APIs expose neither. `salesShipments` is read-only (GET).
 - **Trap:** the AI-written description of `salesShipments` says it includes "tracking details", but its 42-field list has no tracking field. `erp_analyst` must ground on the field list (`_availableFields` from `bc_actions_describe`), never on an API's prose description. That's an eval case.
 
-So endpoint 3 has no standard field to write tracking to. It's a real gap of exactly the kind the hard rule exists for. How the demo handles it is open (§14 #4).
+So endpoint 3 has no standard field to write tracking to. It's a real gap of exactly the kind the hard rule exists for. **Decided Dec 7:** it's the demo's real escalation. `integration_planner` flags it, and the engineer decides between dropping tracking for v1 and the AL custom API (stretch).
+
+**More findings from the live data (Dec 7).** They go into [`bc-api-playbook.md`](../data/kb/bc-api-playbook.md), so the agents get them through RAG:
+- **Status names are a trap.** API v2.0 `status` is `Draft` / `In Review` / `Open`. The API's `Open` means **Released** in the UI, and the UI's "Open" is the API's `Draft` (verified). Jacob released S-ORD101001, 101005, 101010 and 101013 on Dec 7. The ready filter returns 3 of them, because **S-ORD101005 already has `Y-3` in `externalDocumentNumber`**. That's a built-in test of the never-overwrite rule.
+- **`externalDocumentNumber` already holds values on some older orders** (`Y-3`, `W-1`, `SVC-1`; they look like customer PO numbers). Convention: only write the 3PL's order ID when the field is empty, never overwrite it, and return 409 otherwise. That's a good ERP-expert review check and a planted-defect eval.
+- **Field names differ between endpoints.** `salesShipments` has `shipmentMethodCode`, but `salesOrders` only has `shipmentMethodId` (a GUID). Claude asked `salesOrders` for `shipmentMethodCode` while exploring, and Business Central rejected it with 400 "Could not find a property named 'shipmentMethodCode'". That's the hard rule in action, and a good anecdote for the video.
+- **Blank dates come back as `0001-01-01`.** Map them to null.
+- **CRONUS shipment methods are Incoterms codes** (FOB, EXW, CIF, …, plus DELIVERY and PICKUP), not carrier service levels. A partner's service level has no ERP source, which makes it a good contract open question.
+- **Bound actions such as `shipAndInvoice` can't be discovered through the agent's MCP configuration**, because allowing actions would also allow posting. The playbook is the source of truth for actions.
 
 **Escalation in the demo doesn't depend on the tracking gap.** `test_monitor` escalates whenever CI or the contract deviates from the plan. If a real schema gap turns up (tracking or anything else), the rule still holds: `integration_planner` **must not invent ERP fields**. It flags the gap and escalates. That rule is also an eval: **schema adherence**.
 
@@ -123,7 +131,7 @@ flowchart LR
 | Foundry hosted agent | Hosts the workflow | `azd deploy` (already working) | Agent identity | Low. Proven. |
 | `gpt-6.2-sol` | All LLM nodes | `pipeline/clients.py` (Chat Completions workaround) | Agent identity + Foundry User role | Low |
 | **Foundry toolbox** | One MCP endpoint bundling Search, GitHub (and Outlook if we get a mailbox) | `FoundryToolbox` from `agent_framework_foundry_hosting` (installed) | Agent → toolbox: Entra, scope `https://ai.azure.com/.default`; toolbox → services: project connections | Medium (new to this repo; Jacob has done it before) |
-| Azure AI Search + Blob | Knowledge base (RAG) | `azure_ai_search` tool in the toolbox; citations come back in `structuredContent.documents[]` | Project connection | Low |
+| Azure AI Search + Blob | Knowledge base (RAG) | Blob container as the knowledge source (Jacob's proven setup); docs uploaded from `data/kb/`. Connected through the toolbox; citations come back in `structuredContent.documents[]` | Project connection | Low. **Not provisioned yet.** |
 | **GitHub** (repo, Project, Actions) | Code, PRs, CI, **work tracker** | GitHub remote MCP in the toolbox via a **custom-keys connection**: `Authorization: Bearer <PAT>` + `X-MCP-Toolsets: default,projects,actions` | **Fine-grained PAT** scoped to the one repo + the Project. That needs a **free org** (e.g. `cronus-usa-demo`): as far as we know, fine-grained PATs can't reach Projects owned by a personal account. Verify in Phase 0b. | Medium. Projects toolset is opt-in; verify `tools/list`. |
 | **Business Central MCP** | `erp_analyst` schema discovery (and, stretch, verifying partner test calls landed) | See auth options below | Delegated user token (Entra app, `Financials.ReadWrite.All`, admin consent) | **Medium.** Proven locally (option 2, Dec 5); hosted auth still open. |
 | Business Central API v2.0 | The *generated adapter's* runtime calls | Plain REST from the adapter | Service-to-service Entra app, registered on BC's **Microsoft Entra Applications** page with a scoped permission set | Low |
@@ -143,7 +151,7 @@ Verified:
 - No action writes.
 
 Least-privilege notes for the write-up:
-- **The default configuration exposes every read-only API in the company.** A client that omits `ConfigurationName` gets that broad access. Consider **Set as Default** on ours (§14 #5).
+- **The built-in default configuration exposes every read-only API in the company.** So `erp-analyst-readonly` is now **the default** (Dec 7, verified): a client that omits `ConfigurationName` gets the same 7 read-only tools, not broad access.
 - **The Data Query tools are broader than the API allowlist.** `bc_data_query` can return rows from any table the user can read. So the client allowlists tools too: `erp_analyst` gets `bc_actions_search`, `bc_actions_describe`, `bc_data_find_tables` and `bc_data_get_table_schema`, and never `bc_actions_invoke` or `bc_data_query`. That's defence in depth: a server-side configuration plus a client-side tool allowlist.
 
 **Business Central MCP auth (spike done Dec 5).** The Business Central MCP server (`https://mcp.businesscentral.dynamics.com`, streamable HTTP only) supports **delegated user auth only**: a registered Entra app, no dynamic client registration, admin consent.
@@ -155,7 +163,7 @@ Least-privilege notes for the write-up:
    - **Spike:** [`spikes/bc_mcp_probe.py`](../spikes/bc_mcp_probe.py).
    - **In the agent:** Agent Framework's `MCPStreamableHTTPTool(url, header_provider=..., http_client=...)` does the same.
    - **Hosted, still open:** the container has no user to sign in. The demo-grade answer is a refresh token for the work account in Key Vault. The production story is on-behalf-of the signed-in engineer.
-   - **Retries:** from the dev machine, about 1 in 4 connections fails with `ConnectError`/`ConnectTimeout`, and a retry succeeds. The real tool retries with backoff.
+   - **Retries:** from the dev machine, about 1 in 4 connections fails with `ConnectError`/`ConnectTimeout`, sometimes mid-session, and a retry succeeds. The real tool retries each call with backoff and reconnects if needed.
 1. **Toolbox `UserEntraToken` connection** (audience: Business Central). Not tested yet; this decides hosted auth. **Caller identity:** the token is the caller's, and Business Central only accepts licensed BC users. So the playground and demo must run as the **work account**, which needs a Foundry role (e.g. Azure AI User) on the project. Risk: this connection type may not send the routing headers.
 0. **`bc_metadata` function tool** (reads the API v2.0 `$metadata` read-only with the service-to-service app). No longer needed up front; it's the fallback if neither hosted option works.
 3. **Fallback:** the `bc_metadata` tool plus read-only REST function tools. We'd lose "ERP over MCP", but MCP is still used for GitHub and Search. **Odoo 20** (built-in `/mcp`, static API key) is the ERP fallback only if Business Central itself falls over.
@@ -180,7 +188,7 @@ The GitHub Project **"Partner Integrations"** has a Status field: *Intake → An
 
 ## 9. Knowledge base (RAG)
 
-Short fictional CRONUS USA docs we write, stored in Blob and indexed in Azure AI Search. The planner, builders and reviewers must cite them as `doc#section`.
+Short fictional CRONUS USA docs (written Dec 7: 5 docs, 41 sections). The master copies live in [`data/kb/`](../data/kb/), so changes show up in git like code changes. They're uploaded to a Blob container, which is the knowledge source for Azure AI Search. The planner, builders and reviewers must cite them as `doc#section`, using the doc's file name and the `##` heading in the retrieved chunk.
 
 | Doc | Covers |
 |---|---|
@@ -226,7 +234,7 @@ Jacob has the weekend, so the budget is more than 10 hours. Extra time goes to *
 | Phase | Hours | Work | Exit criteria |
 |---|---|---|---|
 | ✅ **Setup** | done | BC trial in the Foundry tenant (Dec 3) · agent-framework 1.26 + orchestrations (Dec 4) | |
-| **0a. Unblock analysis** | 2.5 | ✅ BC MCP server + read-only configuration (J) · ✅ delegated Entra app for MCP (J+C) · ✅ **BC MCP auth spike**: option 2 proven locally (Dec 5) · Service-to-service Entra app for the adapter's REST calls (J+C) · Fabrikam contract + 5 KB docs (C writes, J reviews) · Blob + AI Search index + toolbox Search connection (C writes, J runs) · Hosted BC MCP auth (option 1 or hosted option 2, §7) | ✅ `erp_analyst` can read the BC schema over MCP (locally); toolbox `tools/list` shows search |
+| **0a. Unblock analysis** | 2.5 | ✅ BC MCP server + read-only configuration (J) · ✅ delegated Entra app for MCP (J+C) · ✅ **BC MCP auth spike**: option 2 proven locally (Dec 5) · Service-to-service Entra app for the adapter's REST calls (J+C) · ✅ Fabrikam contract + 5 KB docs (Dec 7; J reviews) · AI Search service + index + toolbox Search connection (C writes, J runs) · Hosted BC MCP auth (option 1 or hosted option 2, §7) | ✅ `erp_analyst` can read the BC schema over MCP (locally); toolbox `tools/list` shows search |
 | **1. Analysis agents** | 2.0 | `intake`, `contract_analyst`, `erp_analyst`, `integration_planner` real | Fabrikam contract → correct `BuildPlan` with citations; nothing invented |
 | **2. Build + review** | 2.0 | `builder` ×N; `review_panel` on `GroupChatBuilder` (author + 3 reviewers) | Code + tests generated; the panel catches a planted defect |
 | **0b. Ship-loop setup** | 1.0 | Free GitHub org + `cronus-integrations` repo + Project + fine-grained PAT + toolbox custom-keys connection (toolsets header) · Outlook decision | Toolbox `tools/list` shows GitHub incl. projects |
@@ -270,14 +278,17 @@ Jacob has the weekend, so the budget is more than 10 hours. Extra time goes to *
 - "Us" = CRONUS USA, Inc. (Dec 3)
 - Upgrade to agent-framework 1.26 and use `GroupChatBuilder`. (Dec 4)
 - Business Central MCP from our own code (option 2), with the read-only configuration `erp-analyst-readonly`. (Dec 5)
+- The tracking gap is the demo's real escalation: `integration_planner` flags it, and the engineer decides. (Dec 7)
+- `erp-analyst-readonly` becomes the BC MCP default configuration (least privilege). (Dec 7)
+- Solo repo: work on `main`, no feature branches. (Dec 7)
+- Knowledge base: Blob storage as the knowledge source for Azure AI Search, the setup Jacob has used with a Foundry hosted agent before. The master copies of the docs stay in `data/kb/` and get uploaded to Blob, so changes are reviewed in git. (Dec 7)
 
 **Open (Jacob)**
 1. **GitHub:** a free org for the demo (e.g. `cronus-usa-demo`) with a fine-grained PAT? The PM and Claude both lean yes. Decide by Phase 0b.
 2. **Inbound (RESTlet-style) as the demo pattern:** assumed yes; everything above builds on it.
 3. **Email:** M365 Business Basic on the work account, or cut line #1? Decide before Phase 3.
-4. **Tracking gap (§4):** make it the demo's real escalation (`integration_planner` flags it, the engineer decides), or have the adapter drop tracking for v1 without a fuss? Claude leans toward escalation: it's real, it shows the hard rule working, and the AL custom API stays a stretch goal.
-5. **Set `erp-analyst-readonly` as the BC MCP default configuration?** Claude leans yes (least privilege).
-6. **Hosted BC MCP auth:** option 1 (toolbox passthrough; the demo runs as the work account) or option 2 hosted (Key Vault refresh token)? Test option 1 first.
+4. **Where planner gaps go:** route a `BuildPlan` with blocking gaps to the engineer-escalation HITL *before* the builders run, which is cheaper than finding the gap in CI. The same escalation node would then have two triggers (plan gaps and test deviations). Claude leans yes; decide in Phase 1.
+5. **Hosted BC MCP auth:** option 1 (toolbox passthrough; the demo runs as the work account) or option 2 hosted (Key Vault refresh token)? Test option 1 first.
 
 ## Sources
 
