@@ -27,6 +27,7 @@ from .models import (
     MergeApproved,
     OnboardingRequest,
     PanelVerdict,
+    PlanGap,
     PullRequestRef,
     ReleaseNote,
     ReviewNote,
@@ -432,6 +433,94 @@ def _verify_plan(
     return plan
 
 
+# --------------------------------------------------------------------------- human in the loop: plan escalation
+
+STOP_WORDS = {"stop", "reject", "rejected", "no", "cancel", "halt", "abort"}
+
+
+class EngineerEscalation(Executor):
+    """Escalates blocking plan gaps to the integration engineer before anything is built.
+
+    CRONUS's runbook (partner-onboarding-runbook.md#escalation-rules) says a needed Business
+    Central field the API doesn't expose goes to the engineer. Catching it here is cheaper than
+    finding it in CI. A plan without blocking gaps passes straight through.
+
+    The engineer's reply: approve = take the recommendations; stop = halt; anything else is
+    their own decision, recorded on every blocking gap, and the build continues with it.
+    """
+
+    @handler
+    async def check(self, plan: BuildPlan, ctx: WorkflowContext[BuildPlan, str]) -> None:
+        blocking = [g for g in plan.gaps if g.blocking]
+        if not blocking:
+            await ctx.send_message(plan)
+            return
+
+        request = OnboardingRequest.model_validate(ctx.get_state(STATE_REQUEST))
+        await ctx.yield_output(_escalation_summary(request, plan, blocking))
+        request_id = f"escalation-{uuid.uuid4().hex[:12]}"
+        call = Content.from_function_call(
+            call_id=request_id,
+            id=request_id,
+            name="resolve_plan_gaps",
+            arguments={"partner": request.partner_name, "gaps": [g.description for g in blocking]},
+        )
+        await ctx.request_info(
+            Content.from_function_approval_request(id=request_id, function_call=call), Content, request_id=request_id
+        )
+
+    @response_handler
+    async def on_decision(
+        self, original_request: Content, response: Content, ctx: WorkflowContext[BuildPlan, str]
+    ) -> None:
+        notes = ((response.additional_properties or {}).get("notes") or "").strip()
+        if not response.approved and (not notes or notes.lower().strip(" .!") in STOP_WORDS):
+            await ctx.yield_output(
+                "**Build stopped.** The plan goes back to the integration engineer; the board card stays in "
+                "*Needs Engineer*."
+            )
+            return
+
+        plan = BuildPlan.model_validate(ctx.get_state(STATE_PLAN))
+        for gap in plan.gaps:
+            if gap.blocking:
+                gap.decision = (
+                    f"Engineer accepted the recommendation: {gap.recommendation}" if response.approved else notes
+                )
+        ctx.set_state(STATE_PLAN, plan.model_dump(mode="json"))
+        decided = "accepted the recommendation." if response.approved else f"decided: _{notes}_"
+        await ctx.yield_output(f"**engineer_escalation**: the engineer {decided} Building now.\n")
+        await ctx.send_message(plan)
+
+
+def _escalation_summary(request: OnboardingRequest, plan: BuildPlan, blocking: list[PlanGap]) -> str:
+    lines = [
+        "",
+        f"## {request.partner_name}: the plan needs an engineer decision",
+        "",
+        f"The plan has {len(blocking)} blocking gap(s). CRONUS's escalation rules say the integration engineer "
+        "decides before anything is built. Board card: *Needs Engineer* _(stub)_.",
+    ]
+    for i, gap in enumerate(blocking, 1):
+        lines += ["", f"**{i}. {gap.description}**", "", "Options:"]
+        lines += [f"- {option}" for option in gap.options]
+        lines += ["", f"Recommendation: {gap.recommendation}"]
+        if gap.citations:
+            lines.append(f"_Sources: {', '.join(gap.citations)}_")
+    others = len(plan.gaps) - len(blocking)
+    mapped = sum(1 for m in plan.mappings if m.erp_field)
+    lines += [
+        "",
+        f"The rest of the plan is ready: {len(plan.packages)} work package(s), {mapped} verified field mappings"
+        + (f", {others} non-blocking gap(s)" if others else "")
+        + ".",
+        "",
+        "Reply **approve** to accept the recommendation, write your own decision (for example, "
+        "_drop tracking for v1 and document it_), or **stop** to halt the build.",
+    ]
+    return "\n".join(lines)
+
+
 # --------------------------------------------------------------------------- fan-out: builders (stub)
 
 
@@ -614,7 +703,8 @@ def _approval_summary(ctx: WorkflowContext, report: TestReport) -> str:
     if plan.gaps:
         lines += ["", "**Gaps** (the engineer decides):"]
         lines += [
-            f"- {'**Blocking.** ' if g.blocking else ''}{g.description} Recommendation: {g.recommendation}"
+            f"- {'**Blocking.** ' if g.blocking else ''}{g.description} "
+            + (f"**Decision:** {g.decision}" if g.decision else f"Recommendation: {g.recommendation}")
             + (f" _({', '.join(g.citations)})_" if g.citations else "")
             for g in plan.gaps
         ]

@@ -289,12 +289,14 @@ Jacob has the weekend, so the budget is more than 10 hours. Extra time goes to *
 - `erp-analyst-readonly` becomes the BC MCP default configuration (least privilege). (Dec 7)
 - Solo repo: work on `main`, no feature branches. (Dec 7)
 - Knowledge base: Blob storage as the knowledge source for Azure AI Search, the setup Jacob has used with a Foundry hosted agent before. The master copies of the docs stay in `data/kb/` and get uploaded to Blob, so changes are reviewed in git. (Dec 7)
+- Planner gaps: a `BuildPlan` with blocking gaps goes to the engineer-escalation HITL (`engineer_escalation`) *before* the builders run. The engineer approves the recommendation, writes their own decision (recorded on the gap), or stops the run. Test deviations will be the second trigger in Phase 3. (Dec 7)
+- The KB is wired directly (MCP endpoint, Entra) for now; per-tier Foundry toolboxes start with GitHub in Phase 0b. (Dec 7)
 
 **Open (Jacob)**
 1. **GitHub:** a free org for the demo (e.g. `cronus-usa-demo`) with a fine-grained PAT? The PM and Claude both lean yes. Decide by Phase 0b.
 2. **Inbound (RESTlet-style) as the demo pattern:** assumed yes; everything above builds on it.
 3. **Email:** M365 Business Basic on the work account, or cut line #1? Decide before Phase 3.
-4. **Where planner gaps go:** route a `BuildPlan` with blocking gaps to the engineer-escalation HITL *before* the builders run, which is cheaper than finding the gap in CI. The same escalation node would then have two triggers (plan gaps and test deviations). Claude leans yes; decide in Phase 1.
+4. ~~Where planner gaps go~~: decided Dec 7, see above.
 5. **Hosted BC MCP auth:** option 1 (toolbox passthrough; the demo runs as the work account) or option 2 hosted (Key Vault refresh token)? Test option 1 first.
 
 ## Sources

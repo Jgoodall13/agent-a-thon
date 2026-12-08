@@ -1,12 +1,15 @@
 """The ERP Integrator graph (plan §5).
 
     intake ──┬─> contract_analyst ──┐
-             └─> erp_analyst ───────┴─> integration_planner ──┬─> builder_1 ──┐
-                                                              ├─> builder_2 ──┼─> review_panel ─> publisher ─> test_monitor ─> human_approval ─> release
-                                                              └─> builder_3 ──┘   (group chat)                                  (HITL pause)
+             └─> erp_analyst ───────┴─> integration_planner ─> engineer_escalation ──┬─> builder_1 ──┐
+                                                               (HITL, only if the    ├─> builder_2 ──┼─> review_panel ─> ...
+                                                                plan has blocking    └─> builder_3 ──┘   (group chat)
+                                                                gaps)
+    ... ─> publisher ─> test_monitor ─> human_approval ─> release
+                                        (HITL pause)
 
-Patterns: sequential, fan-out/fan-in (twice), bounded group chat, human-in-the-loop.
-Engineer escalation (a second HITL point) arrives with the ship loop in Phase 3.
+Patterns: sequential, fan-out/fan-in (twice), bounded group chat, human-in-the-loop (twice:
+escalation of plan gaps before the build, merge approval after CI).
 """
 
 from collections.abc import Mapping, Sequence
@@ -17,6 +20,7 @@ from agent_framework import Content, Message, WorkflowAgent, WorkflowBuilder, Wo
 from .nodes import (
     Builder,
     ContractAnalyst,
+    EngineerEscalation,
     ErpAnalyst,
     HumanApproval,
     Intake,
@@ -29,7 +33,7 @@ from .nodes import (
 
 # Stable name: the hosting layer keys workflow checkpoints by it. Bump the suffix when the
 # graph changes shape so old checkpoints aren't restored into a different graph.
-WORKFLOW_NAME = "erp-integrator-v1"
+WORKFLOW_NAME = "erp-integrator-v2"
 WORKFLOW_DESCRIPTION = (
     "ERP Integrator: a partner's API contract in, a reviewed and tested Business Central "
     "integration out, approved by an engineer."
@@ -84,6 +88,7 @@ def build_pipeline_agent() -> WorkflowAgent:
     contract_analyst = ContractAnalyst("contract_analyst")
     erp_analyst = ErpAnalyst("erp_analyst")
     planner = IntegrationPlanner("integration_planner")
+    escalation = EngineerEscalation("engineer_escalation")
     builders = [Builder(f"builder_{i + 1}", shard_index=i, shard_count=BUILDERS) for i in range(BUILDERS)]
     panel = ReviewPanel("review_panel")
     publisher = Publisher("publisher")
@@ -97,11 +102,12 @@ def build_pipeline_agent() -> WorkflowAgent:
             description=WORKFLOW_DESCRIPTION,
             start_executor=intake,
             # Nodes whose yield_output reaches the user: progress lines, the approval summary, the result.
-            output_from=[intake, contract_analyst, erp_analyst, planner, approval, release],
+            output_from=[intake, contract_analyst, erp_analyst, planner, escalation, approval, release],
         )
         .add_fan_out_edges(intake, [contract_analyst, erp_analyst])
         .add_fan_in_edges([contract_analyst, erp_analyst], planner)
-        .add_fan_out_edges(planner, builders)
+        .add_edge(planner, escalation)
+        .add_fan_out_edges(escalation, builders)
         .add_fan_in_edges(builders, panel)
         .add_edge(panel, publisher)
         .add_edge(publisher, test_monitor)

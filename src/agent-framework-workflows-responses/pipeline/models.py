@@ -144,11 +144,15 @@ class WorkPackage(BaseModel):
 
 
 class PlanGap(BaseModel):
-    description: str = Field(description="What the contract needs that Business Central can't do, and why.")
+    description: str = Field(
+        description="At most two sentences: what the contract needs that Business Central can't do, and why. "
+        "The escalation rule goes in citations, not here."
+    )
     options: list[str]
     recommendation: str
     blocking: bool = Field(description="True when CRONUS's runbook says the engineer must decide before the build.")
     citations: list[str] = Field(default_factory=list, description="doc#section anchors that support this.")
+    decision: str = Field(default="", description="Leave empty; filled in by code with the engineer's decision.")
 
 
 class BuildPlan(BaseModel):

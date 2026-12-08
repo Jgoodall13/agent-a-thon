@@ -42,7 +42,8 @@ When a new 3PL partner signs on, an integration engineer spends days turning the
 One Microsoft Agent Framework (MAF) workflow, hosted as one Foundry hosted agent.
 
 ```
-intake -> [contract_analyst || erp_analyst] -> integration_planner -> builder xN (fan-out)
+intake -> [contract_analyst || erp_analyst] -> integration_planner
+       -> engineer_escalation (HITL, only if the plan has blocking gaps) -> builder xN (fan-out)
        -> review_panel (GroupChatBuilder) -> publisher (draft PR) -> test_monitor
        -> [engineer escalation HITL, if tests deviate] -> human_approval (HITL) -> release
 ```
@@ -105,10 +106,14 @@ azd ai agent doctor                   # setup / RBAC / permission problems
 11. **Phase 5, submission:** doc + video (2–3 hours).
 
 ## Code layout and how the patterns are wired
-The graph has the ERP Integrator shape (`WORKFLOW_NAME = "erp-integrator-v1"`).
+The graph has the ERP Integrator shape (`WORKFLOW_NAME = "erp-integrator-v2"`, bumped 2026-12-07 for `engineer_escalation`).
 - **Real:** `intake`, `contract_analyst`, `erp_analyst` and `integration_planner`.
 - **Stubs** (fake data, same models, swapped out one at a time): `builder` (it already carries the planner's real per-package citations), `review_panel`, `publisher`, `test_monitor` and `release`.
-- `human_approval` is the real HITL gate, with a summary built from the real analysis.
+- Two real HITL gates:
+  - `engineer_escalation`: blocking plan gaps go to the engineer before anything is built (runbook escalation rule 1). The engineer's reply: **approve** takes the recommendation, **stop** halts, and anything else is recorded as their decision in `PlanGap.decision`, after which the build continues.
+  - `human_approval`: the merge approval, with a summary built from the real analysis, plan and decisions.
+
+  The Fabrikam demo hits both, verified 2026-12-07 directly and through `azd ai agent run` + `invoke` (3 turns, one session).
 - `data/` (repo root): the agent's inputs, all fictional. `partners/fabrikam-logistics/` holds the demo contract and onboarding request. `kb/` holds the master copies of the 5 CRONUS knowledge-base docs; they're uploaded to Blob, which is Azure AI Search's knowledge source, and cited as `doc#section`. `data/README.md` lists what a correct Fabrikam analysis should find. **Keep `kb/bc-api-playbook.md` in step with what the live BC schema shows.**
 - `spikes/`: throwaway proofs (`bc_mcp_probe.py`). Not imported by the agent.
 - `main.py`: serves `pipeline.build_pipeline_agent()` with `ResponsesHostServer`. Nothing else.
@@ -133,7 +138,7 @@ The graph has the ERP Integrator shape (`WORKFLOW_NAME = "erp-integrator-v1"`).
 - `pipeline/contracts.py`: reads partner contracts **only** from the `partner-contracts` Blob container (name-validated, size-capped); the model never fetches URLs. `contract_operations()` parses the operation list deterministically, and `contract_analyst` is checked for coverage against it.
 - **Fan-out/fan-in:** `add_fan_out_edges` / `add_fan_in_edges`. A fan-in target's handler takes `list[A | B]`. Data-dependent parallelism (per colorway now, per endpoint package later) uses a fixed pool of workers, each taking `jobs[i::N]`.
 - **Group chat:** the stub `ReviewPanel` is a custom bounded round-robin. **Replace it in Phase 2 with `GroupChatBuilder`** (`agent_framework_orchestrations`): `participants`, `selection_func` for deterministic speaker order, `termination_condition` (a callable over `list[Message]`, e.g. unanimous APPROVED), and `max_rounds`. Nest it in the main graph with `WorkflowExecutor(workflow, id=...)`. Check that its output and checkpoint types survive a resume.
-- **Human-in-the-loop:** `HumanApproval` yields a summary, then `ctx.request_info(Content.from_function_approval_request(...), Content)`. The hosting layer emits that as an `mcp_approval_request` item and checkpoints the workflow. On the next turn it resumes from the checkpoint and calls the `@response_handler`. `ChatFriendlyWorkflowAgent` (workflow.py) also accepts a plain-text reply ("approve" approves; anything else rejects, with the text kept as notes), because the base `WorkflowAgent` rejects text while a request is pending. That override uses a private hook (`_extract_function_responses`). It still works on core 1.26 (verified 2026-12-04) and hosting 1.0.0b261112 (verified 2026-12-07, directly and through the local server); re-check it on every agent-framework upgrade.
+- **Human-in-the-loop:** `EngineerEscalation` and `HumanApproval` both use this. Each yields a summary, then `ctx.request_info(Content.from_function_approval_request(...), Content)`. The hosting layer emits that as an `mcp_approval_request` item and checkpoints the workflow. On the next turn it resumes from the checkpoint and calls the `@response_handler`. `ChatFriendlyWorkflowAgent` (workflow.py) also accepts a plain-text reply ("approve" approves; anything else rejects, with the text kept as notes), because the base `WorkflowAgent` rejects text while a request is pending. That override uses a private hook (`_extract_function_responses`). It still works on core 1.26 (verified 2026-12-04) and hosting 1.0.0b261112 (verified 2026-12-07, directly and through the local server); re-check it on every agent-framework upgrade.
 - Workflow state that later nodes need goes through `ctx.set_state`, which is checkpointed. Executor instance attributes are not.
 
 ## Evals (judging bait, and genuinely useful; plan §11)

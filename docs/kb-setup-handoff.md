@@ -29,9 +29,8 @@ KB docs in `cronus-kb`: `bc-api-playbook.md`, `integration-standards.md`, `partn
 | Search service MI | Cognitive Services OpenAI User | `aif-agent-a-thon` | Embeddings during indexing |
 | **Hosted agent identity** (`...-AgentIdentity`, `e38ff116-...`) | Search Index Data Reader | Search service | Agent calls the KB MCP endpoint at runtime |
 | **Hosted agent identity** | Foundry User | Project `proj-agent-a-thon` | Granted Dec 3 (model calls on the project route) |
-| **Hosted agent identity** | Foundry User | Account `aif-agent-a-thon` | **Not granted yet; needed before the next deploy.** Since Dec 7 the model is called on the *account* route (gpt-6.2-sol workaround, CLAUDE.md) |
-| **Hosted agent identity** | Storage Blob Data Reader | Container `stagentathonkb/partner-contracts` only | **Not granted yet; needed before the next deploy.** `contract_analyst` and `erp_analyst` read the partner contract. Container scope keeps the agent out of `cronus-kb` (it gets the KB through Search, never the raw blobs) |
-| Foundry resource MI (`aif-agent-a-thon`) | Search Index Data Reader | Search service | Assigned by mistake. **Remove it** before the write-up, so the least-privilege table has no unexplained rows |
+| **Hosted agent identity** | Foundry User | Account `aif-agent-a-thon` | Granted Dec 7 (`scripts/grant-agent-roles.ps1`). Since Dec 7 the model is called on the *account* route (gpt-6.2-sol workaround, CLAUDE.md) |
+| **Hosted agent identity** | Storage Blob Data Reader | Container `stagentathonkb/partner-contracts` only | Granted Dec 7 (script). `contract_analyst` and `erp_analyst` read the partner contract. Container scope keeps the agent out of `cronus-kb` (it gets the KB through Search, never the raw blobs) |
 | Jacob (user) | Search Index Data Contributor, Search Service Contributor | Search service | Portal work |
 
 The agent identity shows up in IAM as type "Service principal." That's normal: Entra agent identities are service principals under the hood. **No app registration, secret, or credential was created.** Foundry manages the identity, and we only assigned it a role.
@@ -78,8 +77,8 @@ Follow Microsoft's quickstart **"Add a Foundry IQ knowledge base to a hosted age
 ## Open items
 - [x] Claude Code: confirm what `partner-contracts` is for. (Decision 2: it's the `fetch_contract` store.)
 - [x] Resource group shows **"Deployments: 1 Failed."** Checked by Claude Code: it's `Failure-Anomalies-Alert-Rule-Deployment-*` from **Dec 3**, the App Insights smart-detection alert rule that `azd` tries to create. It failed because the subscription isn't registered for `Microsoft.AlertsManagement`. Nothing from the KB setup is half-created. It's safe to ignore. To fix it, run `az provider register -n Microsoft.AlertsManagement`. Failure alerts would be a nice touch for the observability section.
-- [ ] Grant the hosted agent identity its two missing roles (account-scope Foundry User, `partner-contracts` Blob reader) before the next deploy.
-- [ ] Remove the mistaken Foundry resource MI role on Search.
+- [x] Grant the hosted agent identity its two missing roles (account-scope Foundry User, `partner-contracts` Blob reader). Done Dec 7 with `scripts/grant-agent-roles.ps1`; a `-WhatIf` re-run shows all four in place.
+- [x] Remove the mistaken Foundry resource MI role on Search. Done Dec 7; that identity has no roles on Search now.
 - [ ] Guardrail on the toolbox (tool call/response intervention): later, for the governance story.
 - [ ] Optional hardening for the write-up, **only after everything works end to end**:
   - Search service API access control → **RBAC only** (removes keys entirely). Confirm nothing (portal, indexer, toolbox) still needs keys first.
