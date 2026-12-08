@@ -63,9 +63,9 @@ Patterns on purpose: sequential + concurrent (fan-out/fan-in) + group chat + HIT
 - Foundry project: `proj-agent-a-thon` (resource `aif-agent-a-thon`, eastus, subscription "Personal Lab", resource group `Agent-A-Thon`)
 - **Dynamics 365 Business Central** trial in the **same Entra tenant as Foundry**: US, v29.1, environment `Production` (demo data; treat as dev, no sandbox), company `CRONUS USA, Inc.`
 - **GitHub**: the generated repo (`cronus-integrations`), PRs, Actions CI, and a GitHub Project as the work tracker
-- **Foundry toolbox**: one MCP endpoint bundling Azure AI Search (KB) and the GitHub remote MCP (Outlook only if we license a mailbox)
+- **Foundry toolboxes, one per permission tier** (Phase 0b): `tb-github-write` for only `publisher`/`release`, so the GitHub credential never sits in the container. The KB is wired directly for now (below); moving it to `tb-erp-knowledge` would be an env-var change.
 - Azure Blob Storage: account `stagentathonkb`, container `cronus-kb`, holding the KB docs uploaded from `data/kb/` (created 2026-12-07). The re-upload command is in `data/README.md`.
-- Azure AI Search (KB index) with that container as its knowledge source. Jacob is setting it up in Foundry.
+- **Foundry IQ knowledge base** `kb-cronus-standards` on Search service `proj-agent-a-thon-srch-lxxm`, with knowledge source `ks-cronus-standards` (the `cronus-kb` container) (set up 2026-12-07; details and role map in [docs/kb-setup-handoff.md](docs/kb-setup-handoff.md)). Agents call its MCP endpoint (`/knowledgebases/kb-cronus-standards/mcp?api-version=2026-05-01-preview`, tool `knowledge_base_retrieve`) directly, with an Entra token for `https://search.azure.com/.default`. Every chunk comes back with its source blob URL.
 - Auth: `DefaultAzureCredential` / Entra. No keys in code. Never commit `.env`. **Never commit the tenant ID or the work account's sign-in name.** Read the tenant ID from `az account show --query tenantId` or an azd env value.
 
 ## Identities and tenant
@@ -92,7 +92,8 @@ azd ai agent doctor                   # setup / RBAC / permission problems
 5. **Phase 0a, unblock analysis:**
    - Done (2026-12-05): BC MCP server, read-only configuration `erp-analyst-readonly`, the delegated Entra app, and the auth spike (option 2 proven locally).
    - Done (2026-12-07): Fabrikam contract + 5 KB docs in `data/`.
-   - Still to do: Search service + index, the service-to-service app, and hosted BC MCP auth (plan §7).
+   - Done (2026-12-07): Foundry IQ knowledge base (Jacob), smoke-tested from code.
+   - Still to do: the service-to-service app and hosted BC MCP auth (plan §7).
    - The `bc_metadata` tool is now only a fallback.
 6. **Phase 1, analysis agents:** the graph is now the ERP Integrator shape.
    - Real (2026-12-07): `intake`, `contract_analyst`, `erp_analyst`. Run end to end locally to the approval pause and resumed, both directly and through `azd ai agent run` + `invoke`.
@@ -150,14 +151,12 @@ The graph has the ERP Integrator shape (`WORKFLOW_NAME = "erp-integrator-v1"`).
 - **The deployed agent's identity needs data roles; `azd deploy` does not grant them.** It needs:
   - `Foundry User` at project scope.
   - **Since 2026-12-07, also at *account* scope**, because the model is called on the account route.
-  - `Storage Blob Data Reader` on `stagentathonkb`, to read partner contracts.
+  - `Search Index Data Reader` on the Search service, for the knowledge base (granted by Jacob, 2026-12-07).
+  - `Storage Blob Data Reader` on **container** `stagentathonkb/partner-contracts` only, to read partner contracts. The agent reads the KB through Search, never the raw `cronus-kb` blobs.
 
-  Details: Locally the agent runs as you; hosted, it runs as its own Entra agent identity (`aif-agent-a-thon-proj-agent-a-thon-agent-framework-workflows-responses-AgentIdentity`, principal `e38ff116-14c4-448a-8279-2e08282cbf08`; check with `azd ai agent show <name> --output json` → `instance_identity.principal_id`). Without the role, the playground fails with `401 PermissionDenied ... lacks the required data action .../chat/completions/action`. Grant once per agent; new versions reuse the identity, but re-grant if the agent is deleted and recreated:
-  ```powershell
-  $sub = az account show --query id -o tsv
-  az role assignment create --assignee-object-id <principal_id> --assignee-principal-type ServicePrincipal --role "Foundry User" --scope "/subscriptions/$sub/resourceGroups/Agent-A-Thon/providers/Microsoft.CognitiveServices/accounts/aif-agent-a-thon/projects/proj-agent-a-thon"
-  ```
-  For the account scope, drop `/projects/proj-agent-a-thon` from the scope. For Blob, use role `Storage Blob Data Reader` and scope `/subscriptions/$sub/resourceGroups/Agent-A-Thon/providers/Microsoft.Storage/storageAccounts/stagentathonkb`. AI Search will need a role too once it's connected.
+  **Use `scripts/grant-agent-roles.ps1`**: `-WhatIf` shows what's missing, and without it the script grants only what's missing. It matches on principal ID, because Graph lookups don't find agent identities. The role map with reasons is in `docs/kb-setup-handoff.md`.
+
+  Details: Locally the agent runs as you; hosted, it runs as its own Entra agent identity (`aif-agent-a-thon-proj-agent-a-thon-agent-framework-workflows-responses-AgentIdentity`, principal `e38ff116-14c4-448a-8279-2e08282cbf08`; check with `azd ai agent show <name> --output json` → `instance_identity.principal_id`). Without the role, the playground fails with `401 PermissionDenied ... lacks the required data action .../chat/completions/action`. Grant once per agent; new versions reuse the identity, but re-run the script if the agent is deleted and recreated.
 - **Business Central MCP** (working spike: `spikes/bc_mcp_probe.py`; details in plan §7).
   - **Connection:** a delegated token for the work account, with scope `https://mcp.businesscentral.dynamics.com/Financials.ReadWrite.All`, plus the headers `TenantId`, `EnvironmentName`, `Company` and `ConfigurationName`. All the values are in the root `.env`.
   - **400 "MCP Configuration named ... was not found or not active":** the name doesn't match exactly, or the configuration isn't validated and Active (BC page 8350).
