@@ -7,6 +7,18 @@ Inputs for the ERP Integrator agent. **Everything here is fictional.** CRONUS US
 | `partners/<partner>/` | A partner's API contract (OpenAPI) and the onboarding request that starts a run | `intake`, `contract_analyst`; the demo input |
 | `kb/` | CRONUS USA's integration knowledge base: standards, security checklist, Business Central playbook, testing standards, onboarding runbook. **These are the master copies.** Edit them here, then re-upload to Blob. | Uploaded to a Blob container that Azure AI Search uses as its knowledge source. Cited as `doc#section` by `integration_planner`, `builder` and `review_panel`. |
 
+**Knowledge-base storage:** storage account `stagentathonkb` (resource group `Agent-A-Thon`), container `cronus-kb`. Azure AI Search uses that container as its knowledge source. After editing a doc in `kb/`, re-upload from the repo root, then re-run the Search indexer (or wait for its schedule):
+
+```
+az storage blob upload-batch -d cronus-kb -s data/kb --pattern "*.md" --account-name stagentathonkb --auth-mode login --content-type text/markdown --overwrite true
+```
+
+**Partner contracts:** the agent reads contracts only from container `partner-contracts` in the same account, at `<partner-slug>/<file>`. Upload a new or changed contract with:
+
+```
+az storage blob upload -c partner-contracts -f data/partners/fabrikam-logistics/fabrikam-logistics.openapi.yaml -n fabrikam-logistics/fabrikam-logistics.openapi.yaml --account-name stagentathonkb --auth-mode login --overwrite true
+```
+
 The Business Central facts in `kb/bc-api-playbook.md` were checked against the live CRONUS USA environment over the Business Central MCP server (see `spikes/bc_mcp_probe.py`).
 
 ## Demo partner: Fabrikam Logistics

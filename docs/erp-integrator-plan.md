@@ -201,6 +201,13 @@ Short fictional CRONUS USA docs (written Dec 7: 5 docs, 41 sections). The master
 ## 10. Workflow mechanics
 
 - **Framework:** agent-framework-core **1.26.0** + agent-framework-orchestrations **1.4.2**. We upgraded from 1.17 on 2026-12-04: nothing pinned us to 1.17 (the hosting package needs core `>=1.15,<2`). The stub pipeline passed approve, reject, streaming and checkpoint-resume on 1.26 with no deprecation warnings.
+- **Hosting and model route (Dec 7):**
+  - We're on agent-framework-foundry-hosting 1.0.0b261112, which brings mcp 2.3; core 1.26's `MCPStreamableHTTPTool` needs it.
+  - All LLM nodes use the Responses API on the Foundry *account* route. gpt-6.2-sol can't call tools over Chat Completions, and the project Responses route is still broken (CLAUDE.md "Known issues").
+- **First real run (Dec 7):** intake → contract + ERP analysis → approval pause → resume, in about 65 s.
+  - `erp_analyst` made 17–28 live MCP calls and verified every field in code.
+  - It found the real gap (carrier and tracking) and, without the knowledge base, both data traps: Released vs `Open`, and `externalDocumentNumber` already used.
+  - Before its instructions said writes aren't gaps, it reported 7 "gaps", because it can only see read actions by design.
 - **Fan-out/fan-in:** contract + ERP analysis in parallel; builders sharded across a fixed pool, as with the mockup workers.
 - **Group chat:** `GroupChatBuilder` with `selection_func` (deterministic speaker order), `termination_condition` (unanimous APPROVED), and `max_rounds=3`, nested in the main graph via `WorkflowExecutor`. This replaces the stub's custom round-robin.
 - **HITL:** `request_info` + `function_approval_request`, checkpointed across turns. Works with a typed "approve" or an MCP approval item. There are two HITL points: engineer escalation (conditional) and merge approval.
@@ -235,7 +242,7 @@ Jacob has the weekend, so the budget is more than 10 hours. Extra time goes to *
 |---|---|---|---|
 | ✅ **Setup** | done | BC trial in the Foundry tenant (Dec 3) · agent-framework 1.26 + orchestrations (Dec 4) | |
 | **0a. Unblock analysis** | 2.5 | ✅ BC MCP server + read-only configuration (J) · ✅ delegated Entra app for MCP (J+C) · ✅ **BC MCP auth spike**: option 2 proven locally (Dec 5) · Service-to-service Entra app for the adapter's REST calls (J+C) · ✅ Fabrikam contract + 5 KB docs (Dec 7; J reviews) · AI Search service + index + toolbox Search connection (C writes, J runs) · Hosted BC MCP auth (option 1 or hosted option 2, §7) | ✅ `erp_analyst` can read the BC schema over MCP (locally); toolbox `tools/list` shows search |
-| **1. Analysis agents** | 2.0 | `intake`, `contract_analyst`, `erp_analyst`, `integration_planner` real | Fabrikam contract → correct `BuildPlan` with citations; nothing invented |
+| **1. Analysis agents** | 2.0 | ✅ `intake`, `contract_analyst`, `erp_analyst` real (Dec 7) · `integration_planner` real (needs Search) | Fabrikam contract → correct `BuildPlan` with citations; nothing invented |
 | **2. Build + review** | 2.0 | `builder` ×N; `review_panel` on `GroupChatBuilder` (author + 3 reviewers) | Code + tests generated; the panel catches a planted defect |
 | **0b. Ship-loop setup** | 1.0 | Free GitHub org + `cronus-integrations` repo + Project + fine-grained PAT + toolbox custom-keys connection (toolsets header) · Outlook decision | Toolbox `tools/list` shows GitHub incl. projects |
 | **3. Ship loop** | 2.5 | `publisher`, CI workflow, `test_monitor`, escalation + approval HITL, `release` (+ email if licensed) | End to end in the playground: request → draft PR → green CI → approve → merged, board updated. **Record the demo right away.** |

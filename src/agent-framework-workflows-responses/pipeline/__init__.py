@@ -1,4 +1,4 @@
-"""New product onboarding pipeline (Microsoft Agent Framework workflow)."""
+"""ERP Integrator pipeline (Microsoft Agent Framework workflow)."""
 
 from .workflow import build_pipeline_agent
 

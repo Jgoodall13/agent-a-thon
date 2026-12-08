@@ -3,86 +3,165 @@
 One model per hop, so each node's contract is explicit. Every model is registered
 for checkpoint deserialization: the hosting layer checkpoints the workflow between
 turns (e.g. while it waits for human approval) and only restores allowlisted types.
+
+Field descriptions double as instructions: the LLM-backed nodes use these models as
+their structured-output schema.
 """
 
 from typing import Literal
 
 from agent_framework import register_checkpoint_type
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-LogoVariantName = Literal["light", "dark"]
+# --------------------------------------------------------------------------- intake
 
 
 class OnboardingRequest(BaseModel):
-    """Intake output: free text from sales, structured."""
+    """Intake output: the partner-onboarding request, structured."""
 
-    raw_text: str
-    client: str
-    vendor: str
-    sku: str
-
-
-class ColorOption(BaseModel):
-    name: str
-    hex: str
-    image_path: str
-
-
-class ProductInfo(BaseModel):
-    """Product Agent output: catalog data for one vendor SKU."""
-
-    sku: str
-    vendor: str
-    name: str
-    product_type: str
-    colors: list[ColorOption]
+    raw_text: str = Field(default="", description="Leave empty; filled in by code.")
+    partner_name: str = Field(description="The partner's company name, e.g. 'Fabrikam Logistics'.")
+    partner_slug: str = Field(description="The partner name in kebab-case, e.g. 'fabrikam-logistics'.")
+    partner_type: str = Field(description="Kind of partner, e.g. '3PL', 'marketplace', 'carrier'.")
+    contract_file: str = Field(
+        description="File name of the partner's API contract exactly as mentioned, e.g. "
+        "'fabrikam-logistics.openapi.yaml'. If none is mentioned, '<partner_slug>.openapi.yaml'."
+    )
+    goal: str = Field(description="One sentence: what the integration must let the partner do.")
+    partner_contact: str | None = Field(default=None, description="Partner contact email, if given.")
+    milestones: list[str] = Field(default_factory=list, description="Dates or deadlines mentioned, verbatim.")
 
 
-class LogoVariant(BaseModel):
-    name: LogoVariantName
+# --------------------------------------------------------------------------- contract_analyst
+
+
+class ContractField(BaseModel):
+    name: str = Field(description="Dotted path of the field, e.g. 'shipTo.city' or 'lines[].quantity'.")
+    type: str = Field(description="JSON type and format, e.g. 'string (date)', 'integer', 'array'.")
+    required: bool
+    notes: str = Field(default="", description="Constraints that matter: enum, pattern, max length, nullability.")
+
+
+class ContractOperation(BaseModel):
+    operation_id: str
+    method: str
     path: str
+    purpose: str = Field(description="One sentence, in the partner's terms.")
+    request_fields: list[ContractField] = Field(description="Path/query/header parameters and body fields.")
+    response_fields: list[ContractField]
+    success_status: int
+    error_statuses: list[int]
+    rules: list[str] = Field(description="Behaviour the contract requires, e.g. idempotent replay, when to 409.")
 
 
-class BrandRules(BaseModel):
-    """Brand Agent output: the client's logo rules, with citations into the brand guide."""
+class ContractSpec(BaseModel):
+    """contract_analyst output: what the partner's contract requires."""
 
-    client: str
-    variants: list[LogoVariant]
-    placement: str
-    max_width_in: float
-    clear_space_in: float
-    light_garment_luminance_threshold: float
+    title: str
+    version: str
+    direction: Literal["inbound", "outbound"] = Field(
+        description="'inbound' if the partner calls our API (we host it), 'outbound' if we call theirs."
+    )
+    auth: str = Field(description="How requests are authenticated, including key rotation if stated.")
+    operations: list[ContractOperation]
+    cross_cutting: list[str] = Field(description="Requirements that apply to every operation.")
+    certification: list[str] = Field(description="Partner test scenarios, as 'ID: name - expectation'.")
+    ambiguities: list[str] = Field(
+        description="Things the contract leaves unclear or that need a decision on our side. Be specific."
+    )
+
+
+# --------------------------------------------------------------------------- erp_analyst
+
+
+class ErpField(BaseModel):
+    name: str = Field(description="Exact API field name, copied from the action's _availableFields list.")
+    type: str = Field(description="Type as listed in _availableFields, e.g. 'string/date'.")
+    note: str = Field(default="", description="Why it matters for this integration.")
+
+
+class ErpEntity(BaseModel):
+    entity: str = Field(description="API entity set, e.g. 'salesOrders'.")
+    action: str = Field(description="The MCP action you described, e.g. 'List_SalesOrders_PAG30028'.")
+    purpose: str = Field(description="What the integration uses this entity for.")
+    fields: list[ErpField]
+
+
+class ErpGap(BaseModel):
+    need: str = Field(description="What the contract needs that the API can't do, e.g. 'store tracking numbers'.")
+    table_fields: list[str] = Field(
+        description="Where the data lives in Business Central tables, e.g. 'Sales Header (36).Package Tracking No.'."
+    )
+    evidence: str = Field(description="Which tool calls showed the gap.")
+
+
+class ErpContext(BaseModel):
+    """erp_analyst output: the live Business Central schema the integration touches."""
+
+    entities: list[ErpEntity]
+    gaps: list[ErpGap]
+    observations: list[str] = Field(description="Facts about the ERP or its data that the planner must know.")
+    unverified_fields: list[str] = Field(
+        default_factory=list, description="Leave empty; filled in by code with fields not found in the live schema."
+    )
+
+
+# --------------------------------------------------------------------------- integration_planner
+
+
+class FieldMapping(BaseModel):
+    operation_id: str
+    partner_field: str
+    erp_entity: str | None
+    erp_field: str | None = Field(description="None when the ERP has no source or destination (a gap).")
+    transform: str = ""
+
+
+class WorkPackage(BaseModel):
+    id: str
+    operation_ids: list[str]
+    summary: str
+
+
+class PlanGap(BaseModel):
+    description: str
+    options: list[str]
+    recommendation: str
+    blocking: bool
+
+
+class BuildPlan(BaseModel):
+    """integration_planner output: mappings, work packages, gaps and open questions."""
+
+    partner_slug: str
+    mappings: list[FieldMapping]
+    packages: list[WorkPackage]
+    gaps: list[PlanGap]
+    open_questions: list[str]
     citations: list[str]
 
 
-class MockupJob(BaseModel):
-    color: ColorOption
-    logo_variant: LogoVariantName
-    placement: str
+# --------------------------------------------------------------------------- builders, review, ship loop
 
 
-class MockupPlan(BaseModel):
-    """Mockup Planner output: one job per colorway, sent to every mockup worker."""
-
-    request: OnboardingRequest
-    product: ProductInfo
-    brand: BrandRules
-    jobs: list[MockupJob]
+class GeneratedFile(BaseModel):
+    path: str
+    summary: str
 
 
-class Mockup(BaseModel):
-    color: str
-    logo_variant: LogoVariantName
-    image_path: str
-    qa_passed: bool
-    qa_notes: str = ""
+class CodeArtifact(BaseModel):
+    package_id: str
+    operation_ids: list[str]
+    files: list[GeneratedFile]
+    tests: list[str]
+    citations: list[str]
 
 
-class MockupBatch(BaseModel):
-    """One mockup worker's output (its shard of the colorways)."""
+class CodeBatch(BaseModel):
+    """One builder's output (its shard of the work packages)."""
 
     worker_id: str
-    mockups: list[Mockup]
+    artifacts: list[CodeArtifact]
 
 
 class ReviewNote(BaseModel):
@@ -93,45 +172,75 @@ class ReviewNote(BaseModel):
 
 
 class PanelVerdict(BaseModel):
-    """Review Panel output: the group chat's final verdict and transcript."""
+    """review_panel output: the group chat's final verdict and transcript."""
 
     verdict: Literal["APPROVED", "REJECTED"]
     rounds: int
     transcript: list[ReviewNote]
-    mockups: list[Mockup]
+    artifacts: list[CodeArtifact]
 
 
-class HandoffApproved(BaseModel):
-    """Human approval gate output when the human approves the handoff."""
+class PullRequestRef(BaseModel):
+    """publisher output: the draft PR in the integrations repo."""
+
+    repo: str
+    number: int
+    url: str
+    branch: str
+    draft: bool
+
+
+class CheckResult(BaseModel):
+    name: str
+    conclusion: Literal["success", "failure", "skipped"]
+    summary: str
+
+
+class TestReport(BaseModel):
+    """test_monitor output: CI results for the PR."""
+
+    status: Literal["passed", "failed"]
+    checks: list[CheckResult]
+    deviations: list[str]
+
+
+class MergeApproved(BaseModel):
+    """human_approval output when the engineer approves the merge."""
 
     approver_notes: str = ""
 
 
-class ListingPackage(BaseModel):
-    """Listing Agent output: what the dev team receives."""
+class ReleaseNote(BaseModel):
+    """release output."""
 
-    client: str
-    sku: str
-    title: str
-    description: str
-    attributes: dict[str, str]
-    mockup_paths: list[str]
-    output_path: str
+    partner: str
+    pr_url: str
+    board_status: str
+    notifications: list[str]
 
 
 for _model in (
     OnboardingRequest,
-    ColorOption,
-    ProductInfo,
-    LogoVariant,
-    BrandRules,
-    MockupJob,
-    MockupPlan,
-    Mockup,
-    MockupBatch,
+    ContractField,
+    ContractOperation,
+    ContractSpec,
+    ErpField,
+    ErpEntity,
+    ErpGap,
+    ErpContext,
+    FieldMapping,
+    WorkPackage,
+    PlanGap,
+    BuildPlan,
+    GeneratedFile,
+    CodeArtifact,
+    CodeBatch,
     ReviewNote,
     PanelVerdict,
-    HandoffApproved,
-    ListingPackage,
+    PullRequestRef,
+    CheckResult,
+    TestReport,
+    MergeApproved,
+    ReleaseNote,
 ):
     register_checkpoint_type(_model)

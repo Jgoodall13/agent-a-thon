@@ -56,14 +56,16 @@ intake -> [contract_analyst || erp_analyst] -> integration_planner -> builder xN
 Patterns on purpose: sequential + concurrent (fan-out/fan-in) + group chat + HITL. Showing that combination is the point of the Architect track.
 
 ## Stack
-- Python 3.13, `uv`, Microsoft Agent Framework: **agent-framework-core 1.26.0 + agent-framework-orchestrations 1.4.2** (upgraded from 1.17 on 2026-12-04), `WorkflowBuilder`, `GroupChatBuilder`
+- Python 3.13, `uv`, Microsoft Agent Framework: **agent-framework-core 1.26.0 + agent-framework-orchestrations 1.4.2** (upgraded from 1.17 on 2026-12-04), `WorkflowBuilder`, `GroupChatBuilder`, `MCPStreamableHTTPTool`
+- Hosting: **agent-framework-foundry-hosting 1.0.0b261112** (upgraded 2026-12-07; it brings **mcp 2.3**, which core 1.26's MCP tool needs. The old hosting build pinned `mcp<2`, which gave "cannot import name 'Client' from 'mcp'")
 - Foundry hosted agent, **Responses** protocol. Started from template **Workflow agent (Responses, Agent Framework, Python)** via `azd ai agent init`
 - Model: `gpt-6.2-sol` (GlobalStandard, eastus)
 - Foundry project: `proj-agent-a-thon` (resource `aif-agent-a-thon`, eastus, subscription "Personal Lab", resource group `Agent-A-Thon`)
 - **Dynamics 365 Business Central** trial in the **same Entra tenant as Foundry**: US, v29.1, environment `Production` (demo data; treat as dev, no sandbox), company `CRONUS USA, Inc.`
 - **GitHub**: the generated repo (`cronus-integrations`), PRs, Actions CI, and a GitHub Project as the work tracker
 - **Foundry toolbox**: one MCP endpoint bundling Azure AI Search (KB) and the GitHub remote MCP (Outlook only if we license a mailbox)
-- Azure Blob Storage (KB docs) + Azure AI Search (KB index)
+- Azure Blob Storage: account `stagentathonkb`, container `cronus-kb`, holding the KB docs uploaded from `data/kb/` (created 2026-12-07). The re-upload command is in `data/README.md`.
+- Azure AI Search (KB index) with that container as its knowledge source. Jacob is setting it up in Foundry.
 - Auth: `DefaultAzureCredential` / Entra. No keys in code. Never commit `.env`. **Never commit the tenant ID or the work account's sign-in name.** Read the tenant ID from `az account show --query tenantId` or an azd env value.
 
 ## Identities and tenant
@@ -92,7 +94,9 @@ azd ai agent doctor                   # setup / RBAC / permission problems
    - Done (2026-12-07): Fabrikam contract + 5 KB docs in `data/`.
    - Still to do: Search service + index, the service-to-service app, and hosted BC MCP auth (plan §7).
    - The `bc_metadata` tool is now only a fallback.
-6. **Phase 1, analysis agents:** `intake`, `contract_analyst`, `erp_analyst`, `integration_planner`.
+6. **Phase 1, analysis agents:** the graph is now the ERP Integrator shape.
+   - Real (2026-12-07): `intake`, `contract_analyst`, `erp_analyst`. Run end to end locally to the approval pause and resumed, both directly and through `azd ai agent run` + `invoke`.
+   - Still a stub: `integration_planner` (waits for the Search knowledge base).
 7. **Phase 2, build + review:** `builder` ×N, `review_panel` on `GroupChatBuilder`.
 8. **Phase 0b, ship-loop setup:** GitHub org/repo/Project, fine-grained PAT, toolbox connection. Email decision.
 9. **Phase 3, ship loop:** `publisher`, CI, `test_monitor`, escalation + approval HITL, `release`. Record the demo.
@@ -100,17 +104,24 @@ azd ai agent doctor                   # setup / RBAC / permission problems
 11. **Phase 5, submission:** doc + video (2–3 hours).
 
 ## Code layout and how the patterns are wired
-**The code is still the polo-mockup stub graph** (proven pattern skeleton). Phase 1 renames the nodes and models to the ERP Integrator graph and makes them real one at a time.
+The graph has the ERP Integrator shape (`WORKFLOW_NAME = "erp-integrator-v1"`).
+- **Real:** `intake`, `contract_analyst` and `erp_analyst`.
+- **Stubs** (fake data, same models, swapped out one at a time): `integration_planner`, `builder`, `review_panel`, `publisher`, `test_monitor` and `release`.
+- `human_approval` is the real HITL gate, with a summary built from the real analysis.
 - `data/` (repo root): the agent's inputs, all fictional. `partners/fabrikam-logistics/` holds the demo contract and onboarding request. `kb/` holds the master copies of the 5 CRONUS knowledge-base docs; they're uploaded to Blob, which is Azure AI Search's knowledge source, and cited as `doc#section`. `data/README.md` lists what a correct Fabrikam analysis should find. **Keep `kb/bc-api-playbook.md` in step with what the live BC schema shows.**
 - `spikes/`: throwaway proofs (`bc_mcp_probe.py`). Not imported by the agent.
 - `main.py`: serves `pipeline.build_pipeline_agent()` with `ResponsesHostServer`. Nothing else.
 - `pipeline/models.py`: one Pydantic model per hop. **Every model must be passed to `register_checkpoint_type`**, or restoring a checkpoint (e.g. resuming after human approval) fails in the restricted unpickler.
-- `pipeline/nodes.py`: one `Executor` per node. Currently stubs with fake data and no model calls.
+- `pipeline/nodes.py`: one `Executor` per node.
+  - Real nodes build an `Agent` per run with a structured-output `response_format`, the model from `make_chat_client()`, and only their own tools.
+  - Each node yields a one-line progress output, so the playground shows the pipeline moving.
 - `pipeline/workflow.py`: the graph. `WORKFLOW_NAME` keys the hosted checkpoints; bump its suffix when the graph changes shape.
-- `pipeline/clients.py`: `make_chat_client()` for LLM-backed nodes (holds the gpt-6.2-sol workaround).
+- `pipeline/clients.py`: `make_chat_client()` for LLM-backed nodes (holds the gpt-6.2-sol workaround: Responses API on the *account* route).
+- `pipeline/bc_mcp.py`: Business Central MCP for `erp_analyst`. It holds the cached work-account token, the routing headers, the client-side tool allowlist (search, describe, find tables, table schema: never invoke or query) and connection retries. It also has `available_fields()`, the live field list that `ErpAnalyst._verify` uses to drop any field the model invented.
+- `pipeline/contracts.py`: reads partner contracts **only** from the `partner-contracts` Blob container (name-validated, size-capped); the model never fetches URLs. `contract_operations()` parses the operation list deterministically, and `contract_analyst` is checked for coverage against it.
 - **Fan-out/fan-in:** `add_fan_out_edges` / `add_fan_in_edges`. A fan-in target's handler takes `list[A | B]`. Data-dependent parallelism (per colorway now, per endpoint package later) uses a fixed pool of workers, each taking `jobs[i::N]`.
 - **Group chat:** the stub `ReviewPanel` is a custom bounded round-robin. **Replace it in Phase 2 with `GroupChatBuilder`** (`agent_framework_orchestrations`): `participants`, `selection_func` for deterministic speaker order, `termination_condition` (a callable over `list[Message]`, e.g. unanimous APPROVED), and `max_rounds`. Nest it in the main graph with `WorkflowExecutor(workflow, id=...)`. Check that its output and checkpoint types survive a resume.
-- **Human-in-the-loop:** `HumanApproval` yields a summary, then `ctx.request_info(Content.from_function_approval_request(...), Content)`. The hosting layer emits that as an `mcp_approval_request` item and checkpoints the workflow. On the next turn it resumes from the checkpoint and calls the `@response_handler`. `ChatFriendlyWorkflowAgent` (workflow.py) also accepts a plain-text reply ("approve" approves; anything else rejects, with the text kept as notes), because the base `WorkflowAgent` rejects text while a request is pending. That override uses a private hook (`_extract_function_responses`). It still works on core 1.26 (verified 2026-12-04); re-check it on every agent-framework upgrade.
+- **Human-in-the-loop:** `HumanApproval` yields a summary, then `ctx.request_info(Content.from_function_approval_request(...), Content)`. The hosting layer emits that as an `mcp_approval_request` item and checkpoints the workflow. On the next turn it resumes from the checkpoint and calls the `@response_handler`. `ChatFriendlyWorkflowAgent` (workflow.py) also accepts a plain-text reply ("approve" approves; anything else rejects, with the text kept as notes), because the base `WorkflowAgent` rejects text while a request is pending. That override uses a private hook (`_extract_function_responses`). It still works on core 1.26 (verified 2026-12-04) and hosting 1.0.0b261112 (verified 2026-12-07, directly and through the local server); re-check it on every agent-framework upgrade.
 - Workflow state that later nodes need goes through `ctx.set_state`, which is checkpointed. Executor instance attributes are not.
 
 ## Evals (judging bait, and genuinely useful; plan §11)
@@ -130,20 +141,31 @@ azd ai agent doctor                   # setup / RBAC / permission problems
 - Ask before changing `azure.yaml` model/deployment settings or anything that triggers Azure provisioning.
 
 ## Known issues and workarounds
-- **gpt-6.2-sol + Foundry *project* Responses route is broken (found 2026-12-03).** `POST {project_endpoint}/openai/v1/responses` returns HTTP 200 with `output: []` (and rejects `reasoning.effort`). The account route (`https://aif-agent-a-thon.openai.azure.com/openai/v1/responses`) works, and so does Chat Completions on the project route. Symptom: every agent returns empty text, so the next workflow node fails with `Messages are required for chat completions`.
-  - Workaround in `pipeline/clients.py` (`make_chat_client`): agents use `OpenAIChatCompletionClient` built on `AIProjectClient(...).get_openai_client()` instead of `FoundryChatClient`. Same endpoint and Entra auth; the hosted server still speaks the Responses protocol to callers.
-  - Revisit before relying on Responses-only features (hosted tools such as file search or web search). Quick re-test: call `responses.create` on the project route and check that `output` is non-empty; if it is, switch back to `FoundryChatClient`.
-- **The deployed agent's identity needs `Foundry User` at project scope; `azd deploy` does not grant it.** Locally the agent runs as you; hosted, it runs as its own Entra agent identity (`aif-agent-a-thon-proj-agent-a-thon-agent-framework-workflows-responses-AgentIdentity`, principal `e38ff116-14c4-448a-8279-2e08282cbf08`; check with `azd ai agent show <name> --output json` → `instance_identity.principal_id`). Without the role, the playground fails with `401 PermissionDenied ... lacks the required data action .../chat/completions/action`. Grant once per agent; new versions reuse the identity, but re-grant if the agent is deleted and recreated:
+- **gpt-6.2-sol: use the Responses API on the Foundry *account* route** (found 2026-12-03, re-checked 2026-12-07).
+  - **The project route is broken.** `POST {project_endpoint}/openai/v1/responses` returns HTTP 200 with `output: []` for a plain prompt, and only a `reasoning` item (no `function_call`) when tools are offered.
+  - **Chat Completions can't do tools.** It rejects function tools while reasoning is on ("use /v1/responses"), and it rejects `reasoning_effort: none` for this model.
+  - **The account route works.** `https://aif-agent-a-thon.services.ai.azure.com/openai/v1/` (or `.openai.azure.com`) handles plain output, structured output, function tools and reasoning effort.
+  - **Workaround** in `pipeline/clients.py`: `OpenAIChatClient` (Agent Framework's Responses client) on the account route. The URL is derived from `FOUNDRY_PROJECT_ENDPOINT`, with Entra auth (scope `https://cognitiveservices.azure.com/.default`).
+  - **Quick re-test of the project route:** `responses.create` there with and without tools. If `output` holds a message or a `function_call`, it's fixed.
+- **The deployed agent's identity needs data roles; `azd deploy` does not grant them.** It needs:
+  - `Foundry User` at project scope.
+  - **Since 2026-12-07, also at *account* scope**, because the model is called on the account route.
+  - `Storage Blob Data Reader` on `stagentathonkb`, to read partner contracts.
+
+  Details: Locally the agent runs as you; hosted, it runs as its own Entra agent identity (`aif-agent-a-thon-proj-agent-a-thon-agent-framework-workflows-responses-AgentIdentity`, principal `e38ff116-14c4-448a-8279-2e08282cbf08`; check with `azd ai agent show <name> --output json` → `instance_identity.principal_id`). Without the role, the playground fails with `401 PermissionDenied ... lacks the required data action .../chat/completions/action`. Grant once per agent; new versions reuse the identity, but re-grant if the agent is deleted and recreated:
   ```powershell
   $sub = az account show --query id -o tsv
   az role assignment create --assignee-object-id <principal_id> --assignee-principal-type ServicePrincipal --role "Foundry User" --scope "/subscriptions/$sub/resourceGroups/Agent-A-Thon/providers/Microsoft.CognitiveServices/accounts/aif-agent-a-thon/projects/proj-agent-a-thon"
   ```
-  Later, the same identity will need roles on Blob Storage and AI Search too.
+  For the account scope, drop `/projects/proj-agent-a-thon` from the scope. For Blob, use role `Storage Blob Data Reader` and scope `/subscriptions/$sub/resourceGroups/Agent-A-Thon/providers/Microsoft.Storage/storageAccounts/stagentathonkb`. AI Search will need a role too once it's connected.
 - **Business Central MCP** (working spike: `spikes/bc_mcp_probe.py`; details in plan §7).
   - **Connection:** a delegated token for the work account, with scope `https://mcp.businesscentral.dynamics.com/Financials.ReadWrite.All`, plus the headers `TenantId`, `EnvironmentName`, `Company` and `ConfigurationName`. All the values are in the root `.env`.
   - **400 "MCP Configuration named ... was not found or not active":** the name doesn't match exactly, or the configuration isn't validated and Active (BC page 8350).
-  - **Without `ConfigurationName`, the server uses the default configuration,** which exposes every read-only API. Always send the header.
-  - **Connections fail intermittently** (`ConnectError`/`ConnectTimeout`, about 1 in 4 from the dev machine), sometimes mid-session after a good `initialize`. Retry each tool call with backoff, reconnecting the session if needed.
+  - **Without `ConfigurationName`, the server uses the default configuration.** Since 2026-12-07 that's `erp-analyst-readonly` (Set as Default); the built-in default exposes every read-only API. Send the header anyway.
+  - **Connections fail intermittently** (`ConnectError`/`ConnectTimeout`, about 1 in 4 from the dev machine), sometimes mid-session after a good `initialize`. `bc_mcp.py` retries at the connection level (`httpx2.AsyncHTTPTransport(retries=4)`). If failures still surface, add call-level retry with reconnect.
+  - **Locally, the agent uses the work account's cached sign-in.** If `~/.erp-integrator/bc_mcp_auth_record.json` is missing, run `spikes/bc_mcp_probe.py` once; the agent never starts an interactive sign-in. Hosted auth is still open (plan §7).
+  - **`erp_analyst` only sees read (List) actions by design,** so it must be told that writes (PATCH, `shipAndInvoice`) exist and aren't gaps. Otherwise it reports every write as a gap.
+  - `MCPDeprecationWarning: ping is removed` in logs comes from Agent Framework's MCP client. It's harmless.
   - **Required arguments** the tool descriptions don't stress:
     - `bc_actions_search` needs `SearchMode` (`keyword`|`semantic`) and an `ActionType` array.
     - `bc_data_find_tables` needs `searchMode`.
