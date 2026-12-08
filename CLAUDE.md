@@ -178,7 +178,9 @@ The graph has the ERP Integrator shape (`WORKFLOW_NAME = "erp-integrator-v2"`, b
   - **400 "MCP Configuration named ... was not found or not active":** the name doesn't match exactly, or the configuration isn't validated and Active (BC page 8350).
   - **Without `ConfigurationName`, the server uses the default configuration.** Since 2026-12-07 that's `erp-analyst-readonly` (Set as Default); the built-in default exposes every read-only API. Send the header anyway.
   - **Connections fail intermittently** (`ConnectError`/`ConnectTimeout`, about 1 in 4 from the dev machine), sometimes mid-session after a good `initialize`. `bc_mcp.py` retries at the connection level (`httpx2.AsyncHTTPTransport(retries=4)`). If failures still surface, add call-level retry with reconnect.
-  - **Locally, the agent uses the work account's cached sign-in.** If `~/.erp-integrator/bc_mcp_auth_record.json` is missing, run `spikes/bc_mcp_probe.py` once; the agent never starts an interactive sign-in. Hosted auth is still open (plan §7).
+  - **Locally, the agent uses the work account's cached sign-in.** If `~/.erp-integrator/bc_mcp_auth_record.json` is missing, run `spikes/bc_mcp_probe.py` once; the agent never starts an interactive sign-in.
+  - **Hosted auth (direction chosen 2026-12-07, plan §7 option 1):** a Foundry MCP connection with OAuth user sign-in, in a toolbox. Foundry shows the sign-in link and stores the token. The hosting layer turns the gateway's consent error into an `oauth_consent_request`, and a workflow node can pause on it with `request_info`.
+  - **Business Central doesn't need the routing headers:** without them, every tool takes `environmentName` and `company` as arguments (verified).
   - **`erp_analyst` only sees read (List) actions by design,** so it must be told that writes (PATCH, `shipAndInvoice`) exist and aren't gaps. Otherwise it reports every write as a gap.
   - `MCPDeprecationWarning: ping is removed` in logs comes from Agent Framework's MCP client. It's harmless.
   - **Required arguments** the tool descriptions don't stress:
