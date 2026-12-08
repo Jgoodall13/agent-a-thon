@@ -71,6 +71,7 @@ Follow Microsoft's quickstart **"Add a Foundry IQ knowledge base to a hosted age
 - **One code path.** `DefaultAzureCredential` is Jacob locally and the agent identity when hosted, and both already have read access to the index. A toolbox with `agentic-identity` auth rejects user tokens, so local runs and local evals couldn't reach the KB through it.
 - **Per-tier toolboxes still make sense, starting with GitHub.** `tb-github-write` would hold the GitHub credential, so no PAT ever sits in the container, and only `publisher`/`release` would get its endpoint. That's where the platform-enforced least-privilege story is strongest.
 - **Swapping the KB to `tb-erp-knowledge` later is an env-var change** (`KB_MCP_URL`) plus a token scope, if we want it in the write-up.
+- **Done the same evening:** `pipeline/knowledge.py`. `integration_planner` is real and grounded in the KB, and `erp_analyst` checks the playbook before it declares a gap. Code keeps only citations whose heading appears in retrieved text (all of them did on the Fabrikam run).
 
 **Role grants: use a script, run after deploy, not a `postprovision` hook.** The agent identity only exists once the agent is deployed, so the grants belong after deploy. `scripts/grant-agent-roles.ps1` reads the principal ID from `azd ai agent show` and applies every agent-identity row in the table above. It's idempotent. Wiring it as a `postdeploy` hook in `azure.yaml` is Jacob's call.
 

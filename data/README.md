@@ -7,11 +7,15 @@ Inputs for the ERP Integrator agent. **Everything here is fictional.** CRONUS US
 | `partners/<partner>/` | A partner's API contract (OpenAPI) and the onboarding request that starts a run | `intake`, `contract_analyst`; the demo input |
 | `kb/` | CRONUS USA's integration knowledge base: standards, security checklist, Business Central playbook, testing standards, onboarding runbook. **These are the master copies.** Edit them here, then re-upload to Blob. | Uploaded to a Blob container that Azure AI Search uses as its knowledge source. Cited as `doc#section` by `integration_planner`, `builder` and `review_panel`. |
 
-**Knowledge-base storage:** storage account `stagentathonkb` (resource group `Agent-A-Thon`), container `cronus-kb`. Azure AI Search uses that container as its knowledge source. After editing a doc in `kb/`, re-upload from the repo root, then re-run the Search indexer (or wait for its schedule):
+**Knowledge-base storage:** storage account `stagentathonkb` (resource group `Agent-A-Thon`), container `cronus-kb`. Azure AI Search uses that container as its knowledge source. After editing a doc in `kb/`, re-upload it from the repo root, then re-run the Search indexer (Git Bash). The run takes about a minute:
 
 ```
 az storage blob upload-batch -d cronus-kb -s data/kb --pattern "*.md" --account-name stagentathonkb --auth-mode login --content-type text/markdown --overwrite true
+TOKEN=$(az account get-access-token --resource https://search.azure.com --query accessToken -o tsv)
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Length: 0" "https://proj-agent-a-thon-srch-lxxm.search.windows.net/indexers/ks-cronus-standards-indexer/run?api-version=2025-09-01"
 ```
+
+The KB is the agents' source of CRONUS's decisions. If the planner keeps escalating or asking about something, first check whether a standard should decide it. That's how `integration-standards.md#partner-data-with-no-business-central-field` and the same-day-shipment fix in `bc-api-playbook.md#shipping-an-order` came about (Dec 7).
 
 **Partner contracts:** the agent reads contracts only from container `partner-contracts` in the same account, at `<partner-slug>/<file>`. Upload a new or changed contract with:
 

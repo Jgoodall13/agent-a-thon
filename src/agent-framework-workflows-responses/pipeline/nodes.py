@@ -1,8 +1,7 @@
 """Pipeline nodes (workflow executors) for the ERP Integrator.
 
-Real (Phase 1): intake, contract_analyst, erp_analyst.
-Stubs: integration_planner (real once the Search knowledge base is connected), builder,
-review_panel, publisher, test_monitor and release. A stub returns fake but realistic data
+Real: intake, contract_analyst, erp_analyst (Phase 1) and integration_planner (grounded in the
+knowledge base). Stubs: builder, review_panel, publisher, test_monitor and release. A stub returns fake but realistic data
 with no model calls, and keeps its input/output model, so each one can be swapped for its
 real implementation on its own.
 """
@@ -16,6 +15,7 @@ from agent_framework import Agent, Content, Executor, Message, WorkflowContext, 
 from .bc_mcp import BusinessCentralAuthError, available_fields, business_central_tool
 from .clients import make_chat_client
 from .contracts import ContractNotFoundError, contract_operations, fetch_contract
+from .knowledge import KnowledgeBase, knowledge_base
 from .models import (
     BuildPlan,
     CheckResult,
@@ -27,7 +27,6 @@ from .models import (
     MergeApproved,
     OnboardingRequest,
     PanelVerdict,
-    PlanGap,
     PullRequestRef,
     ReleaseNote,
     ReviewNote,
@@ -158,7 +157,11 @@ How to work:
    tracking numbers), check the tables: bc_data_find_tables (searchMode 'keyword'), then
    bc_data_get_table_schema (tableId, nameContains). If a table has it but no API v2.0 entity
    exposes it, that's a gap. Report it with the table and field names and the evidence.
-5. Report the fields that matter for this integration (identity, references, status, dates,
+5. Before you report a gap or an observation, check CRONUS's Business Central playbook with
+   search_standards (one or two calls). It records how CRONUS uses Business Central: status
+   values, which field holds the partner's reference, how orders ship, and the known API gaps.
+   Field names still come only from _availableFields, never from the playbook.
+6. Report the fields that matter for this integration (identity, references, status, dates,
    quantities, addresses), not every field.
 
 What is NOT a gap:
@@ -168,23 +171,33 @@ What is NOT a gap:
 - Behaviour the integration code implements: idempotency, pagination, validation, filtering,
   formatting or code conversions.
 - Anything a field you found already covers, even if it needs a filter or a transformation.
-A gap is only data the contract needs that the API has no field for. Expect few gaps, often
-zero or one.
+- Partner data that Business Central has no field for at all, in any table: the partner's own
+  IDs, timestamps or warehouse codes. The adapter validates and logs it; mention it in
+  observations only if it matters.
+A gap is only data a Business Central table holds that no API v2.0 field exposes, and the
+contract needs it. Expect few gaps, often zero or one.
 
 Output rules:
 - entities[].action is the exact action name you described.
 - fields[].name is copied character for character from _availableFields. If you aren't sure a
   field exists, leave it out.
 - gaps[].need: a short noun phrase, e.g. 'Carrier and package tracking numbers on shipments'.
-- observations: at most 6, one sentence each, most important first: facts the planner needs,
-  such as status values, which field holds an external reference, and data that could trip up
-  the integration.
+- observations: at most 6, one sentence each, most important first: facts you saw in the live
+  schema or the playbook that the planner needs, such as status values, which field holds an
+  external reference, and data that could trip up the integration. Facts, not advice: the
+  planner decides how to build.
 - Never invent an entity, action or field.
 """
 
 
+ERP_MAX_SEARCHES = 3
+
+
 class ErpAnalyst(Executor):
-    """Live Business Central schema discovery over MCP -> ErpContext, verified in code."""
+    """Live Business Central schema discovery over MCP, checked against the playbook -> ErpContext.
+
+    Every field is verified in code against the live schema.
+    """
 
     @handler
     async def analyse(self, request: OnboardingRequest, ctx: WorkflowContext[ErpContext, str]) -> None:
@@ -199,16 +212,27 @@ class ErpAnalyst(Executor):
             f"Partner contract:\n```yaml\n{contract}\n```"
         )
         try:
-            async with business_central_tool() as bc:
-                agent = Agent(client=make_chat_client(), instructions=ERP_INSTRUCTIONS, name="erp_analyst", tools=bc)
+            async with business_central_tool() as bc, knowledge_base() as kb:
+                agent = Agent(
+                    client=make_chat_client(),
+                    instructions=ERP_INSTRUCTIONS,
+                    name="erp_analyst",
+                    tools=[bc, kb.search_tool(max_calls=ERP_MAX_SEARCHES)],
+                )
                 response = await agent.run(prompt, options={"response_format": ErpContext})
                 erp: ErpContext = response.value
                 erp = await self._verify(bc, erp)
         except BusinessCentralAuthError as error:
             await ctx.yield_output(f"**erp_analyst**: stopped. Business Central sign-in unavailable: {error}\n")
             return
+        except Exception as error:  # noqa: BLE001 - MCP/KB/network: stop visibly rather than plan on nothing
+            logger.exception("erp_analyst failed")
+            await ctx.yield_output(f"**erp_analyst**: stopped ({type(error).__name__}): {error}\n")
+            return
 
-        tool_calls = sum(1 for m in response.messages for c in m.contents if c.type == "function_call")
+        calls = [c.name for m in response.messages for c in m.contents if c.type == "function_call"]
+        playbook_searches = calls.count("search_standards")
+        tool_calls = len(calls) - playbook_searches
         ctx.set_state(STATE_ERP, erp.model_dump(mode="json"))
         removed = (
             f" Removed {len(erp.unverified_fields)} field(s) not in the live schema: {', '.join(erp.unverified_fields)}."
@@ -219,7 +243,7 @@ class ErpAnalyst(Executor):
             f"**erp_analyst**: {len(erp.entities)} Business Central entities "
             f"({', '.join(f'`{e.entity}`' for e in erp.entities)}), {len(erp.gaps)} gap(s)"
             + (f": {'; '.join(g.need for g in erp.gaps)}" if erp.gaps else "")
-            + f". {tool_calls} live MCP tool calls.{removed}\n"
+            + f". {tool_calls} live MCP tool calls, {playbook_searches} playbook search(es).{removed}\n"
         )
         await ctx.send_message(erp)
 
@@ -235,6 +259,7 @@ class ErpAnalyst(Executor):
                 continue
             unverified += [f"{entity.entity}.{f.name}" for f in entity.fields if f.name not in real]
             entity.fields = [f for f in entity.fields if f.name in real]
+            entity.available_fields = sorted(real)  # the planner maps only onto these (it has no ERP access)
         erp.entities = [e for e in erp.entities if e.fields]
         erp.unverified_fields = unverified
         if unverified:
@@ -242,15 +267,68 @@ class ErpAnalyst(Executor):
         return erp
 
 
-# --------------------------------------------------------------------------- fan-in: planning (stub)
+# --------------------------------------------------------------------------- fan-in: planning
+
+PLANNER_INSTRUCTIONS = """\
+You are `integration_planner` in CRONUS USA's ERP Integrator. From two analyses, the partner's
+contract and the live Business Central schema, you write the build plan the builder agents follow.
+You have no access to the ERP or the contract file. Your one tool, search_standards, searches
+CRONUS's integration knowledge base.
+
+How to work:
+1. Search the standards before you plan. Cover at least: idempotency, the error contract, partner
+   authentication and secrets, the Business Central rules for what you map (external document
+   number, order status and ready orders, shipping an order, known API gaps), partner data with
+   no Business Central field, escalation rules, and required tests. Up to 3 short queries per
+   call; a few calls are enough.
+2. Map every field the integration exchanges, operation by operation, request and response.
+3. Split the work into packages a builder can write and test on its own: usually one per contract
+   operation. Shared plumbing (partner auth, error format, idempotency store, the Business Central
+   client) belongs to the first package that needs it; say so in its notes.
+4. Turn every ERP gap into a decision for the engineer, with the options the standards give and
+   a recommendation.
+
+The standards are CRONUS's decisions. Where they already decide something (which field holds the
+partner's reference, how an order ships and invoices, idempotency, concurrency, what to do with
+partner data Business Central doesn't keep), apply it, cite it and put it in the package notes.
+Don't reopen it as a gap or a question. The engineer reviews the whole plan anyway.
+
+Mappings:
+- erp_entity and erp_field come ONLY from the ERP context. erp_field is copied character for
+  character from that entity's available_fields. Never invent or rename a field.
+- When Business Central has no source or destination for a partner field, set erp_entity and
+  erp_field to null, and make sure a gap or open question covers it.
+- Bound actions (e.g. shipAndInvoice), filters and computed values go in transform.
+- Headers, auth and idempotency keys aren't mappings; they go in package notes.
+
+Citations:
+- Cite only anchors shown as [cite: doc#section] in your search results, copied exactly.
+  Anything else is removed by code.
+- packages[].standards: the 3 to 8 sections most specific to that package. Sections that apply
+  to every package (project layout, configuration, logging, CI) go on the first package only.
+- gaps[].citations: the sections behind the options and the escalation.
+
+Gaps and questions:
+- A gap is what the Business Central playbook calls one: data a Business Central table holds
+  that API v2.0 doesn't expose, and the contract needs. Start from erp_analyst's gaps; merge
+  ones that share a cause. Partner data with no Business Central field at all is not a gap.
+  Expect zero to two gaps.
+- blocking: true when CRONUS's escalation rules say the engineer must decide. Say which rule.
+- A partner field the contract makes optional, or one with a fallback the contract allows (a
+  default value), is a package note, not a gap.
+- open_questions: at most 4, one sentence each, only where the answer changes the code and
+  neither the contract nor the standards settle it. Zero is fine. Don't repeat a gap.
+"""
+
+PLANNER_MAX_SEARCHES = 6
 
 
 class IntegrationPlanner(Executor):
-    """ContractSpec + ErpContext -> BuildPlan.
+    """ContractSpec + ErpContext -> BuildPlan (LLM grounded in the knowledge base), verified in code.
 
-    STUB until the Search knowledge base is connected: one work package per operation, gaps
-    carried over from erp_analyst, open questions from contract_analyst, no field mappings yet.
-    Real version: LLM with structured output, grounded in the KB, citing doc#section.
+    Least privilege: the planner gets the knowledge base and nothing else. It maps onto the
+    live field lists erp_analyst captured, and code drops any ERP field or citation it can't
+    trace to the live schema or to retrieved text.
     """
 
     @handler
@@ -258,32 +336,100 @@ class IntegrationPlanner(Executor):
         contract = next(r for r in results if isinstance(r, ContractSpec))
         erp = next(r for r in results if isinstance(r, ErpContext))
         request = OnboardingRequest.model_validate(ctx.get_state(STATE_REQUEST))
-        plan = BuildPlan(
-            partner_slug=request.partner_slug,
-            mappings=[],
-            packages=[
-                WorkPackage(id=f"pkg-{i + 1}", operation_ids=[op.operation_id], summary=f"{op.method} {op.path}")
-                for i, op in enumerate(contract.operations)
-            ],
-            gaps=[
-                PlanGap(
-                    description=f"{gap.need.rstrip('.')}. In Business Central: {', '.join(gap.table_fields)}; "
-                    "not exposed by API v2.0.",
-                    options=["Drop it for v1 and document the limitation", "Custom API page (AL extension)"],
-                    recommendation="Drop it for v1 and document it; the engineer decides.",
-                    blocking=False,
-                )
-                for gap in erp.gaps
-            ],
-            open_questions=contract.ambiguities,
-            citations=[],
+        prompt = (
+            f"Partner: {request.partner_name} ({request.partner_type}), slug '{request.partner_slug}'.\n"
+            f"Goal: {request.goal}\n\n"
+            f"Contract analysis (contract_analyst):\n```json\n{contract.model_dump_json(indent=1)}\n```\n\n"
+            "Live Business Central schema (erp_analyst; available_fields is the complete list per entity):\n"
+            f"```json\n{erp.model_dump_json(indent=1, exclude={'unverified_fields'})}\n```"
         )
+        try:
+            async with knowledge_base() as kb:
+                agent = Agent(
+                    client=make_chat_client(),
+                    instructions=PLANNER_INSTRUCTIONS,
+                    name="integration_planner",
+                    tools=[kb.search_tool(max_calls=PLANNER_MAX_SEARCHES)],
+                )
+                plan: BuildPlan = (await agent.run(prompt, options={"response_format": BuildPlan})).value
+                plan = _verify_plan(plan, request, contract, erp, kb)
+                queries, excerpts = len(kb.queries), len(kb.chunks)
+        except Exception as error:  # noqa: BLE001 - stop visibly; never hand builders an ungrounded plan
+            logger.exception("integration_planner failed")
+            await ctx.yield_output(f"**integration_planner**: stopped ({type(error).__name__}): {error}\n")
+            return
+
         ctx.set_state(STATE_PLAN, plan.model_dump(mode="json"))
+        mapped = sum(1 for m in plan.mappings if m.erp_field)
+        blocking = [g for g in plan.gaps if g.blocking]
+        checks = (
+            "Every ERP field verified against the live schema"
+            if not plan.unverified_mappings
+            else f"{len(plan.unverified_mappings)} mapping(s) to fields not in the live schema were cleared"
+        ) + (
+            ", every citation found in retrieved text."
+            if not plan.unverified_citations
+            else f"; removed {len(plan.unverified_citations)} citation(s) not in retrieved text: "
+            f"{', '.join(plan.unverified_citations)}."
+        )
         await ctx.yield_output(
-            f"**integration_planner** _(stub)_: {len(plan.packages)} work package(s), "
-            f"{len(plan.gaps)} gap(s), {len(plan.open_questions)} open question(s).\n"
+            f"**integration_planner**: {len(plan.mappings)} field mappings ({mapped} to Business Central fields), "
+            f"{len(plan.packages)} work package(s), {len(plan.gaps)} gap(s)"
+            + (f", {len(blocking)} needing the engineer" if blocking else "")
+            + f", {len(plan.open_questions)} open question(s). Grounded in {len(plan.citations)} standards sections "
+            f"({queries} knowledge-base queries, {excerpts} excerpts). {checks}\n"
         )
         await ctx.send_message(plan)
+
+
+def _verify_plan(
+    plan: BuildPlan, request: OnboardingRequest, contract: ContractSpec, erp: ErpContext, kb: KnowledgeBase
+) -> BuildPlan:
+    """Hard rules, enforced in code: no invented ERP fields, no unsupported citations, full coverage."""
+    plan.partner_slug = request.partner_slug
+
+    # 1. Every ERP field must be in that entity's live field list. Otherwise clear it (it becomes an
+    #    unmapped partner field, which is honest) and record what the model proposed.
+    live = {e.entity: set(e.available_fields) for e in erp.entities}
+    plan.unverified_mappings = []
+    for m in plan.mappings:
+        if m.erp_field and m.erp_field not in live.get(m.erp_entity or "", set()):
+            plan.unverified_mappings.append(f"{m.operation_id}: {m.partner_field} -> {m.erp_entity}.{m.erp_field}")
+            m.transform = f"UNVERIFIED: {m.erp_entity}.{m.erp_field} is not in the live schema. {m.transform}".strip()
+            m.erp_entity = m.erp_field = None
+    if plan.unverified_mappings:
+        logger.warning("integration_planner proposed fields not in the live schema: %s", plan.unverified_mappings)
+
+    # 2. Every citation must point at a heading in text the KB actually returned.
+    dropped: list[str] = []
+    for item in [*plan.packages, *plan.gaps]:
+        attr = "standards" if isinstance(item, WorkPackage) else "citations"
+        grounded, ungrounded = kb.check(getattr(item, attr))
+        setattr(item, attr, grounded)
+        dropped += ungrounded
+    plan.unverified_citations = list(dict.fromkeys(dropped))
+    plan.citations = sorted({c for p in plan.packages for c in p.standards} | {c for g in plan.gaps for c in g.citations})
+
+    # 3. Every contract operation is built by exactly one package; unknown operations are removed.
+    known = [op.operation_id for op in contract.operations]
+    claimed: set[str] = set()
+    for pkg in plan.packages:
+        pkg.operation_ids = [o for o in pkg.operation_ids if o in known and o not in claimed]
+        claimed.update(pkg.operation_ids)
+    plan.packages = [p for p in plan.packages if p.operation_ids]
+    for op in contract.operations:
+        if op.operation_id not in claimed:
+            plan.packages.append(
+                WorkPackage(
+                    id=f"pkg-{len(plan.packages) + 1}",
+                    operation_ids=[op.operation_id],
+                    summary=f"{op.method} {op.path}: {op.purpose}",
+                    notes=["Added by code: the planner left this operation out of every package."],
+                    standards=[],
+                )
+            )
+    plan.open_questions = plan.open_questions[:6]
+    return plan
 
 
 # --------------------------------------------------------------------------- fan-out: builders (stub)
@@ -313,7 +459,7 @@ class Builder(Executor):
                     for op in pkg.operation_ids
                 ],
                 tests=[f"{root}/tests/test_{op}.py" for op in pkg.operation_ids],
-                citations=["integration-standards.md#idempotency", "testing-standards.md#required-tests"],
+                citations=pkg.standards,
             )
             for pkg in plan.packages[self.shard_index :: self.shard_count]
         ]
@@ -459,9 +605,19 @@ def _approval_summary(ctx: WorkflowContext, report: TestReport) -> str:
     lines += ["", "**Business Central** (live, read-only):"]
     lines += [f"- `{e.entity}`: {', '.join(f.name for f in e.fields)}" for e in erp.entities]
     lines += [f"- {obs}" for obs in erp.observations]
+    mapped = sum(1 for m in plan.mappings if m.erp_field)
+    lines += ["", f"**Plan**: {len(plan.mappings)} field mappings, {mapped} to verified Business Central fields."]
+    lines += [
+        f"- `{p.id}` {', '.join(p.operation_ids)}: {p.summary}" + (f" _({', '.join(p.standards)})_" if p.standards else "")
+        for p in plan.packages
+    ]
     if plan.gaps:
-        lines += ["", "**Gaps** (no API v2.0 field; the engineer decides):"]
-        lines += [f"- {g.description} Recommendation: {g.recommendation}" for g in plan.gaps]
+        lines += ["", "**Gaps** (the engineer decides):"]
+        lines += [
+            f"- {'**Blocking.** ' if g.blocking else ''}{g.description} Recommendation: {g.recommendation}"
+            + (f" _({', '.join(g.citations)})_" if g.citations else "")
+            for g in plan.gaps
+        ]
     if plan.open_questions:
         lines += ["", "**Open questions:**"]
         lines += [f"- {q}" for q in plan.open_questions]

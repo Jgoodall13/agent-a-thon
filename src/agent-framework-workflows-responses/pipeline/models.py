@@ -85,6 +85,10 @@ class ErpEntity(BaseModel):
     action: str = Field(description="The MCP action you described, e.g. 'List_SalesOrders_PAG30028'.")
     purpose: str = Field(description="What the integration uses this entity for.")
     fields: list[ErpField]
+    available_fields: list[str] = Field(
+        default_factory=list,
+        description="Leave empty; filled in by code with every field the live API exposes for this entity.",
+    )
 
 
 class ErpGap(BaseModel):
@@ -110,24 +114,41 @@ class ErpContext(BaseModel):
 
 
 class FieldMapping(BaseModel):
-    operation_id: str
-    partner_field: str
-    erp_entity: str | None
-    erp_field: str | None = Field(description="None when the ERP has no source or destination (a gap).")
-    transform: str = ""
+    operation_id: str = Field(description="The contract operation this field belongs to.")
+    partner_field: str = Field(description="The contract field path, as contract_analyst wrote it, e.g. 'lines[].sku'.")
+    direction: Literal["erp_to_partner", "partner_to_erp"] = Field(
+        description="erp_to_partner: we read it from Business Central and send it. partner_to_erp: the partner sends "
+        "it and we write it to Business Central."
+    )
+    erp_entity: str | None = Field(description="Entity from the ERP context, e.g. 'salesOrders'. Null for a gap.")
+    erp_field: str | None = Field(
+        description="Copied exactly from that entity's available_fields. Null when Business Central has no source or "
+        "destination for it (a gap)."
+    )
+    transform: str = Field(
+        default="",
+        description="How the value is derived, filtered or converted, e.g. 'quantity - shippedQuantity', or the bound "
+        "action that writes it, e.g. 'shipAndInvoice'. Empty if copied as is.",
+    )
 
 
 class WorkPackage(BaseModel):
-    id: str
-    operation_ids: list[str]
-    summary: str
+    id: str = Field(description="'pkg-1', 'pkg-2', ...")
+    operation_ids: list[str] = Field(description="Contract operations this package implements.")
+    summary: str = Field(description="One sentence: what the builder writes.")
+    notes: list[str] = Field(
+        description="What the code must do that a builder could miss: contract rules, Business Central traps, and "
+        "shared plumbing this package owns. One line each."
+    )
+    standards: list[str] = Field(description="doc#section anchors the builder must follow for this package.")
 
 
 class PlanGap(BaseModel):
-    description: str
+    description: str = Field(description="What the contract needs that Business Central can't do, and why.")
     options: list[str]
     recommendation: str
-    blocking: bool
+    blocking: bool = Field(description="True when CRONUS's runbook says the engineer must decide before the build.")
+    citations: list[str] = Field(default_factory=list, description="doc#section anchors that support this.")
 
 
 class BuildPlan(BaseModel):
@@ -137,8 +158,19 @@ class BuildPlan(BaseModel):
     mappings: list[FieldMapping]
     packages: list[WorkPackage]
     gaps: list[PlanGap]
-    open_questions: list[str]
-    citations: list[str]
+    open_questions: list[str] = Field(
+        description="At most 6, one sentence each: still open after reading the standards, for the partner or the "
+        "engineer."
+    )
+    citations: list[str] = Field(
+        default_factory=list, description="Leave empty; filled in by code with every grounded citation."
+    )
+    unverified_mappings: list[str] = Field(
+        default_factory=list, description="Leave empty; filled in by code with ERP fields not in the live schema."
+    )
+    unverified_citations: list[str] = Field(
+        default_factory=list, description="Leave empty; filled in by code with citations not found in retrieved text."
+    )
 
 
 # --------------------------------------------------------------------------- builders, review, ship loop

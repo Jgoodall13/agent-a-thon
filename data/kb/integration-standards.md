@@ -43,6 +43,15 @@ Every state-changing endpoint (`POST`, `PUT`, `PATCH`, `DELETE`) must be idempot
 
 Business-level idempotency is separate and also required: for example, acknowledging an order twice with the same partner ID is a no-op even with a new key.
 
+## Partner data with no Business Central field
+
+Partner contracts often send data that CRONUS doesn't keep in Business Central at all: the partner's warehouse codes, its own timestamps, its own shipment or package IDs. That is **not a gap**. A gap is data Business Central keeps in a table field that the API doesn't expose (bc-api-playbook.md#known-api-gaps), and only gaps go to the integration engineer.
+
+- Validate it as the contract requires, and log it with the request (see [Logging](#logging)).
+- Don't store it in Business Central, and never repurpose another field to hold it.
+- Use it where the adapter needs it. For example, the partner's shipment ID is the business-level idempotency key for shipment confirmations: a second confirmation with the same ID returns the first result.
+- List it under `informational` in `integration.yaml`, so the partner can see what we accept but don't keep.
+
 ## Retries and backoff
 
 Calls from the adapter to Business Central:

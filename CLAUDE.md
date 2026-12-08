@@ -97,7 +97,7 @@ azd ai agent doctor                   # setup / RBAC / permission problems
    - The `bc_metadata` tool is now only a fallback.
 6. **Phase 1, analysis agents:** the graph is now the ERP Integrator shape.
    - Real (2026-12-07): `intake`, `contract_analyst`, `erp_analyst`. Run end to end locally to the approval pause and resumed, both directly and through `azd ai agent run` + `invoke`.
-   - Still a stub: `integration_planner` (waits for the Search knowledge base).
+   - Real (2026-12-07, evening): `integration_planner`, grounded in the knowledge base. `erp_analyst` now also checks the playbook before declaring a gap. Fabrikam result: 1 blocking gap (carrier/tracking, escalation rule 1), 34 verified mappings, every citation grounded; turn 1 takes about 90s locally. Resume verified.
 7. **Phase 2, build + review:** `builder` ×N, `review_panel` on `GroupChatBuilder`.
 8. **Phase 0b, ship-loop setup:** GitHub org/repo/Project, fine-grained PAT, toolbox connection. Email decision.
 9. **Phase 3, ship loop:** `publisher`, CI, `test_monitor`, escalation + approval HITL, `release`. Record the demo.
@@ -106,8 +106,8 @@ azd ai agent doctor                   # setup / RBAC / permission problems
 
 ## Code layout and how the patterns are wired
 The graph has the ERP Integrator shape (`WORKFLOW_NAME = "erp-integrator-v1"`).
-- **Real:** `intake`, `contract_analyst` and `erp_analyst`.
-- **Stubs** (fake data, same models, swapped out one at a time): `integration_planner`, `builder`, `review_panel`, `publisher`, `test_monitor` and `release`.
+- **Real:** `intake`, `contract_analyst`, `erp_analyst` and `integration_planner`.
+- **Stubs** (fake data, same models, swapped out one at a time): `builder` (it already carries the planner's real per-package citations), `review_panel`, `publisher`, `test_monitor` and `release`.
 - `human_approval` is the real HITL gate, with a summary built from the real analysis.
 - `data/` (repo root): the agent's inputs, all fictional. `partners/fabrikam-logistics/` holds the demo contract and onboarding request. `kb/` holds the master copies of the 5 CRONUS knowledge-base docs; they're uploaded to Blob, which is Azure AI Search's knowledge source, and cited as `doc#section`. `data/README.md` lists what a correct Fabrikam analysis should find. **Keep `kb/bc-api-playbook.md` in step with what the live BC schema shows.**
 - `spikes/`: throwaway proofs (`bc_mcp_probe.py`). Not imported by the agent.
@@ -119,6 +119,17 @@ The graph has the ERP Integrator shape (`WORKFLOW_NAME = "erp-integrator-v1"`).
 - `pipeline/workflow.py`: the graph. `WORKFLOW_NAME` keys the hosted checkpoints; bump its suffix when the graph changes shape.
 - `pipeline/clients.py`: `make_chat_client()` for LLM-backed nodes (holds the gpt-6.2-sol workaround: Responses API on the *account* route).
 - `pipeline/bc_mcp.py`: Business Central MCP for `erp_analyst`. It holds the cached work-account token, the routing headers, the client-side tool allowlist (search, describe, find tables, table schema: never invoke or query) and connection retries. It also has `available_fields()`, the live field list that `ErpAnalyst._verify` uses to drop any field the model invented.
+- `pipeline/knowledge.py`: the CRONUS knowledge base. Agents never get the raw `knowledge_base_retrieve`; they get `search_standards` (`KnowledgeBase.search_tool(max_calls)`), which:
+  - labels each excerpt with its doc and each heading with `[cite: doc#section]`;
+  - returns each excerpt only once per agent;
+  - records everything retrieved, so `KnowledgeBase.check()` can keep only citations whose heading was really in retrieved text.
+
+  `erp_analyst` (playbook checks) and `integration_planner` use it. `IntegrationPlanner` maps only onto `ErpEntity.available_fields`, the complete live field list that `ErpAnalyst._verify` records, because the planner has no ERP access. `_verify_plan` then:
+  - clears any ERP field not in that list;
+  - drops ungrounded citations;
+  - makes every contract operation belong to exactly one work package.
+
+  Both drops are recorded in `BuildPlan.unverified_*`: deterministic eval signals.
 - `pipeline/contracts.py`: reads partner contracts **only** from the `partner-contracts` Blob container (name-validated, size-capped); the model never fetches URLs. `contract_operations()` parses the operation list deterministically, and `contract_analyst` is checked for coverage against it.
 - **Fan-out/fan-in:** `add_fan_out_edges` / `add_fan_in_edges`. A fan-in target's handler takes `list[A | B]`. Data-dependent parallelism (per colorway now, per endpoint package later) uses a fixed pool of workers, each taking `jobs[i::N]`.
 - **Group chat:** the stub `ReviewPanel` is a custom bounded round-robin. **Replace it in Phase 2 with `GroupChatBuilder`** (`agent_framework_orchestrations`): `participants`, `selection_func` for deterministic speaker order, `termination_condition` (a callable over `list[Message]`, e.g. unanimous APPROVED), and `max_rounds`. Nest it in the main graph with `WorkflowExecutor(workflow, id=...)`. Check that its output and checkpoint types survive a resume.

@@ -71,8 +71,10 @@ Business Central has no "ship only" API action; CRONUS invoices on shipment.
 
 1. For each shipped line, `PATCH salesOrders({id})/salesOrderLines({lineId})` with `shipQuantity` = the quantity shipped (with `If-Match`). Set `shipQuantity` to 0 on lines that aren't in this shipment.
 2. `POST salesOrders({id})/Microsoft.NAV.shipAndInvoice`. It returns 204. It posts the shipment and the invoice for the quantities in `shipQuantity`.
-3. Read the posted shipment back: `GET salesShipments?$filter=orderNumber eq '{number}'&$orderby=postingDate desc&$top=1`. Its `number` is the shipment number to return to the partner.
+3. Read the posted shipment back: `GET salesShipments?$filter=orderNumber eq '{number}'&$orderby=number desc&$top=1`. Its `number` is the shipment number to return to the partner. Shipment numbers come from a number series, so the highest is the newest, even when two shipments post on the same day (`postingDate` is a date, not a time).
 
+- Process one shipment per order at a time: the adapter holds a per-order lock from step 1 through step 3, so the newest shipment is the one it just posted. Shipments for different orders can run in parallel.
+- If the adapter can't tell whether step 2 committed (for example, a timeout), don't post again. Re-read the lines: if `shippedQuantity` went up by the shipped quantities, it committed; continue with step 3.
 - Before step 1, check that no line's shipped quantity exceeds its outstanding quantity.
 - If `partialShipping` is false on the order, reject a shipment that doesn't cover every outstanding line.
 - After the last shipment, `quantity - shippedQuantity` is 0 on every item line.
