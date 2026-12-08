@@ -6,7 +6,7 @@
 
 # Agent-a-thon: ERP Integrator
 
-Microsoft Agent-a-thon entry (Level 3 Architect track, "Build production-grade agents on Microsoft technologies"). Prototype day was Dec 3, 2026; submission is around Dec 10. Jacob has the weekend, so there's more than the original 10 hours: put extra time into evals and the write-up, not more features. The goal is a real business tool, not a demo toy. It should also be fun to build.
+Microsoft Agent-a-thon entry (Level 3 Architect track, "Build production-grade agents on Microsoft technologies"). Prototype day was Dec 3, 2026. **Submission deadline: Thursday Dec 10, 2026, midnight PST (2 am Jacob's time).** Jacob's hours: Tuesday evening, Wednesday, and Thursday afternoon and evening (he has his AI-103 exam Thursday morning). The demo is a screen share with Jacob narrating. Time is tight: put it into a working end-to-end demo, then evals and the write-up, not more features. The goal is a real business tool, not a demo toy. It should also be fun to build.
 
 **Full plan: [docs/erp-integrator-plan.md](docs/erp-integrator-plan.md)** (v2, approved direction). This file has the short version plus everything Claude Code needs to work in the repo. Setup history: [docs/bc-setup-handoff.md](docs/bc-setup-handoff.md).
 
