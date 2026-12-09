@@ -1,0 +1,853 @@
+{
+ "case": "contoso-freight",
+ "seconds": {
+  "intake": 22.9,
+  "analysts": 56.4,
+  "planner": 34.6,
+  "total": 115.7
+ },
+ "outputs": [
+  "**intake**: Contoso Freight (carrier). Contract `contoso-freight.openapi.yaml`. Goal: Let Contoso Freight pull released sales orders and book truck pickups from the Atlanta warehouse using its booking reference.\n\n",
+  "**contract_analyst**: Contoso Freight - Order Pickup API v2.1.0 (inbound). 2 of 2 operations: `listReleasedOrders`, `bookPickup`. 5 open question(s).\n\n",
+  "**erp_analyst**: 2 Business Central entities (`salesOrders`, `salesOrderLines`), 0 gap(s). 5 live MCP tool calls, 2 playbook search(es). Every field verified against the live schema.\n\n",
+  "**integration_planner**: 26 field mappings (25 to Business Central fields), 2 work package(s), 0 gap(s), 4 open question(s). Grounded in 16 standards sections (9 knowledge-base queries, 15 excerpts). Every ERP field verified against the live schema, every citation found in retrieved text.\n\n"
+ ],
+ "request": {
+  "raw_text": "Contoso Freight will collect our outbound orders from the Atlanta warehouse by truck starting in February 2027.\n\nTheir Order Pickup API contract is attached: `contoso-freight.openapi.yaml` (v2.1.0). Please build the integration so Contoso can pull our released sales orders and book pickups with their booking reference.\n\nContoso's onboarding team is at onboarding@contoso-freight.example.\n\nThanks,\nPartner Onboarding, CRONUS USA, Inc.",
+  "partner_name": "Contoso Freight",
+  "partner_slug": "contoso-freight",
+  "partner_type": "carrier",
+  "contract_file": "contoso-freight.openapi.yaml",
+  "goal": "Let Contoso Freight pull released sales orders and book truck pickups from the Atlanta warehouse using its booking reference.",
+  "partner_contact": "onboarding@contoso-freight.example",
+  "milestones": [
+   "February 2027"
+  ]
+ },
+ "contract_text": "openapi: 3.1.0\ninfo:\n  title: Contoso Freight - Order Pickup API\n  version: 2.1.0\n  summary: The API each Contoso Freight shipper exposes so Contoso can collect released orders.\n  description: |\n    Contoso Freight is a **fictional** regional freight and cross-dock operator. This contract is\n    sample data for the ERP Integrator project's evaluation set; no real company, person or system\n    is described.\n\n    ## How the integration works\n    Contoso's dispatch system **calls the shipper** (you). You host this API.\n\n    1. **Pull.** Every 15 minutes Contoso calls `GET /pickups?status=released` and schedules a\n       truck for every order it hasn't seen yet. \"Released\" means released for shipping and not\n       yet booked by Contoso.\n    2. **Book.** When Contoso schedules a pickup, it calls `POST /pickups/{orderNumber}/booking`\n       with its booking reference. From then on the order must no longer appear in the list.\n\n    Contoso does **not** report shipments or tracking back: the shipper ships from its own\n    warehouse when the truck arrives.\n\n    ## Requirements for every shipper\n    - **Authentication.** You issue Contoso an API key; Contoso sends it in the\n      `X-Contoso-Key` header on every call. Support two active keys at once for rotation.\n    - **Idempotency.** Every `POST` carries an `Idempotency-Key` header (a UUID). Contoso retries\n      timeouts and 5xx responses with the **same** key. A repeated key must return the original\n      response and must not repeat side effects. Keep keys for at least 24 hours.\n    - **Latency.** Respond within 8 seconds.\n    - **Errors.** Use RFC 9457 problem details (`application/problem+json`) for every 4xx/5xx.\n    - **Formats.** Dates are `YYYY-MM-DD`. Quantities are decimals in the line's unit of measure.\n    - **Forward compatibility.** Ignore request fields you don't recognize.\n  contact:\n    name: Contoso Freight shipper onboarding (fictional)\n    email: onboarding@contoso-freight.example\nservers:\n  - url: https://{shipperHost}/contoso/v2\n    description: Hosted by the shipper. Contoso is the caller.\n    variables:\n      shipperHost:\n        default: integrations.cronus.example\nsecurity:\n  - contosoKey: []\n\npaths:\n  /pickups:\n    get:\n      operationId: listReleasedOrders\n      summary: List orders released for pickup\n      description: |\n        Returns orders that are released for shipping and not yet booked by Contoso, oldest\n        order date first. Line quantities are the quantities still to ship.\n      parameters:\n        - name: status\n          in: query\n          required: true\n          schema:\n            type: string\n            enum: [released]\n      responses:\n        \"200\":\n          description: The released orders.\n          content:\n            application/json:\n              schema:\n                type: object\n                required: [orders]\n                properties:\n                  orders:\n                    type: array\n                    items:\n                      $ref: \"#/components/schemas/PickupOrder\"\n        \"401\":\n          $ref: \"#/components/responses/Problem\"\n\n  /pickups/{orderNumber}/booking:\n    post:\n      operationId: bookPickup\n      summary: Record Contoso's booking reference against an order\n      description: |\n        Stores Contoso's booking reference on the shipper's order. Booking the same order again\n        with the **same** reference returns 200 with the stored booking. Booking it with a\n        **different** reference returns 409 and must not change the stored reference.\n      parameters:\n        - name: orderNumber\n          in: path\n          required: true\n          schema:\n            type: string\n            pattern: \"^[A-Z0-9-]{1,20}$\"\n        - $ref: \"#/components/parameters/IdempotencyKey\"\n      requestBody:\n        required: true\n        content:\n          application/json:\n            schema:\n              type: object\n              required: [bookingReference, pickupDate]\n              properties:\n                bookingReference:\n                  type: string\n                  pattern: \"^CF-[0-9]{8}$\"\n                  description: Contoso's booking reference, e.g. CF-20270105.\n                pickupDate:\n                  type: string\n                  format: date\n                  description: The day Contoso's truck collects the order. Informational.\n      responses:\n        \"200\":\n          description: The order is booked.\n          content:\n            application/json:\n              schema:\n                type: object\n                required: [orderNumber, bookingReference]\n                properties:\n                  orderNumber:\n                    type: string\n                  bookingReference:\n                    type: string\n        \"401\":\n          $ref: \"#/components/responses/Problem\"\n        \"404\":\n          $ref: \"#/components/responses/Problem\"\n        \"409\":\n          $ref: \"#/components/responses/Problem\"\n\ncomponents:\n  securitySchemes:\n    contosoKey:\n      type: apiKey\n      in: header\n      name: X-Contoso-Key\n  parameters:\n    IdempotencyKey:\n      name: Idempotency-Key\n      in: header\n      required: true\n      schema:\n        type: string\n        format: uuid\n  schemas:\n    PickupOrder:\n      type: object\n      required: [orderNumber, orderDate, customer, shipTo, lines]\n      properties:\n        orderNumber:\n          type: string\n          description: The shipper's sales order number.\n        orderDate:\n          type: string\n          format: date\n        requestedDeliveryDate:\n          type: [string, \"null\"]\n          format: date\n          description: Null when the shipper has none.\n        customer:\n          type: object\n          required: [number, name]\n          properties:\n            number:\n              type: string\n            name:\n              type: string\n        shipTo:\n          type: object\n          required: [name, addressLine1, city, postalCode, countryCode]\n          properties:\n            name:\n              type: string\n            addressLine1:\n              type: string\n            addressLine2:\n              type: [string, \"null\"]\n            city:\n              type: string\n            state:\n              type: [string, \"null\"]\n            postalCode:\n              type: string\n            countryCode:\n              type: string\n              description: ISO 3166-1 alpha-2.\n        lines:\n          type: array\n          minItems: 1\n          items:\n            type: object\n            required: [itemNumber, description, quantity, unitOfMeasure]\n            properties:\n              itemNumber:\n                type: string\n              description:\n                type: string\n              quantity:\n                type: number\n                exclusiveMinimum: 0\n              unitOfMeasure:\n                type: string\n  responses:\n    Problem:\n      description: Problem details.\n      content:\n        application/problem+json:\n          schema:\n            type: object\n            properties:\n              type:\n                type: string\n              title:\n                type: string\n              status:\n                type: integer\n              detail:\n                type: string\n\nx-contoso-certification:\n  scenarios:\n    - id: CF-01\n      name: Pull released orders\n      expect: 200; every line has an itemNumber and a quantity above 0.\n    - id: CF-02\n      name: Book a pickup, then pull again\n      expect: 200; the booked order no longer appears.\n    - id: CF-03\n      name: Book the same order with a different reference\n      expect: 409 problem+json; the stored reference is unchanged.\n    - id: CF-04\n      name: Wrong API key\n      expect: 401 problem+json.\n",
+ "contract": {
+  "title": "Contoso Freight - Order Pickup API",
+  "version": "2.1.0",
+  "direction": "inbound",
+  "auth": "The shipper issues Contoso an API key. Contoso sends it in the X-Contoso-Key header on every request. The shipper must support two active keys at once for rotation.",
+  "operations": [
+   {
+    "operation_id": "listReleasedOrders",
+    "method": "GET",
+    "path": "/pickups",
+    "purpose": "List orders Contoso can schedule for pickup.",
+    "request_fields": [
+     {
+      "name": "header X-Contoso-Key",
+      "type": "string",
+      "required": true,
+      "notes": "Required API key."
+     },
+     {
+      "name": "status",
+      "type": "string",
+      "required": true,
+      "notes": "Required query parameter; the only allowed value is released."
+     }
+    ],
+    "response_fields": [
+     {
+      "name": "orders",
+      "type": "array",
+      "required": true,
+      "notes": "Required; contains PickupOrder objects."
+     },
+     {
+      "name": "orders[].orderNumber",
+      "type": "string",
+      "required": true,
+      "notes": "Required; the shipper's sales order number."
+     },
+     {
+      "name": "orders[].orderDate",
+      "type": "string (date)",
+      "required": true,
+      "notes": "Required; YYYY-MM-DD."
+     },
+     {
+      "name": "orders[].requestedDeliveryDate",
+      "type": "string (date) or null",
+      "required": false,
+      "notes": "Not in the required list; null when the shipper has no requested delivery date; otherwise YYYY-MM-DD."
+     },
+     {
+      "name": "orders[].customer",
+      "type": "object",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].customer.number",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].customer.name",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].shipTo",
+      "type": "object",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].shipTo.name",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].shipTo.addressLine1",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].shipTo.addressLine2",
+      "type": "string or null",
+      "required": false,
+      "notes": "Optional and nullable."
+     },
+     {
+      "name": "orders[].shipTo.city",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].shipTo.state",
+      "type": "string or null",
+      "required": false,
+      "notes": "Optional and nullable."
+     },
+     {
+      "name": "orders[].shipTo.postalCode",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].shipTo.countryCode",
+      "type": "string",
+      "required": true,
+      "notes": "Required; ISO 3166-1 alpha-2."
+     },
+     {
+      "name": "orders[].lines",
+      "type": "array",
+      "required": true,
+      "notes": "Required; at least one line per order."
+     },
+     {
+      "name": "orders[].lines[].itemNumber",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].lines[].description",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].lines[].quantity",
+      "type": "number",
+      "required": true,
+      "notes": "Required; strictly greater than zero; decimal quantity still to ship in the line's unit of measure."
+     },
+     {
+      "name": "orders[].lines[].unitOfMeasure",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     }
+    ],
+    "success_status": 200,
+    "error_statuses": [
+     401
+    ],
+    "rules": [
+     "Return only orders released for shipping and not yet booked by Contoso, oldest order date first.",
+     "Return line quantities still to ship.",
+     "Once a booking succeeds, the order must no longer appear in this list.",
+     "Return 401 with problem details for an incorrect API key."
+    ]
+   },
+   {
+    "operation_id": "bookPickup",
+    "method": "POST",
+    "path": "/pickups/{orderNumber}/booking",
+    "purpose": "Record Contoso's booking reference against the shipper's order.",
+    "request_fields": [
+     {
+      "name": "header X-Contoso-Key",
+      "type": "string",
+      "required": true,
+      "notes": "Required API key."
+     },
+     {
+      "name": "header Idempotency-Key",
+      "type": "string (uuid)",
+      "required": true,
+      "notes": "Required; Contoso reuses the key when retrying a timeout or 5xx response."
+     },
+     {
+      "name": "orderNumber",
+      "type": "string",
+      "required": true,
+      "notes": "Required path parameter; pattern ^[A-Z0-9-]{1,20}$."
+     },
+     {
+      "name": "bookingReference",
+      "type": "string",
+      "required": true,
+      "notes": "Required in the application/json request body; pattern ^CF-[0-9]{8}$."
+     },
+     {
+      "name": "pickupDate",
+      "type": "string (date)",
+      "required": true,
+      "notes": "Required in the application/json request body; YYYY-MM-DD; informational truck collection date."
+     }
+    ],
+    "response_fields": [
+     {
+      "name": "orderNumber",
+      "type": "string",
+      "required": true,
+      "notes": "Required in the 200 application/json response."
+     },
+     {
+      "name": "bookingReference",
+      "type": "string",
+      "required": true,
+      "notes": "Required in the 200 application/json response; the stored booking reference."
+     }
+    ],
+    "success_status": 200,
+    "error_statuses": [
+     401,
+     404,
+     409
+    ],
+    "rules": [
+     "Store Contoso's booking reference on the order and return 200 with the order number and booking reference.",
+     "Booking the same order again with the same reference returns 200 with the stored booking.",
+     "Booking the same order with a different reference returns 409 with problem details and must not change the stored reference.",
+     "A repeated Idempotency-Key returns the original response without repeating side effects; retain keys for at least 24 hours.",
+     "A successfully booked order must no longer appear in listReleasedOrders.",
+     "Return 401 with problem details for an incorrect API key."
+    ]
+   }
+  ],
+  "cross_cutting": [
+   "The shipper hosts the API at https://{shipperHost}/contoso/v2; Contoso is the caller.",
+   "Require X-Contoso-Key on every call and support two active keys simultaneously for rotation.",
+   "Require a UUID Idempotency-Key on every POST. Contoso retries timeouts and 5xx responses with the same key; a repeated key must return the original response without repeating side effects. Retain keys for at least 24 hours.",
+   "Respond within 8 seconds.",
+   "Use RFC 9457 problem details with media type application/problem+json for every 4xx and 5xx response. The shared schema lists type (string), title (string), status (integer), and detail (string), with no required members declared.",
+   "Use YYYY-MM-DD for dates and decimal quantities in the line's unit of measure.",
+   "Ignore unrecognized request fields.",
+   "Contoso polls every 15 minutes and schedules a truck for each order it has not seen before; it does not send shipment or tracking updates."
+  ],
+  "certification": [
+   "CF-01: Pull released orders - 200; every line has an itemNumber and a quantity above 0.",
+   "CF-02: Book a pickup, then pull again - 200; the booked order no longer appears.",
+   "CF-03: Book the same order with a different reference - 409 problem+json; the stored reference is unchanged.",
+   "CF-04: Wrong API key - 401 problem+json."
+  ],
+  "ambiguities": [
+   "Clarify whether a 5xx is retained as the original response or whether a same-key retry may reattempt a booking that did not commit.",
+   "Confirm the scope of an Idempotency-Key, including across API key rotation, and how to handle reuse with a different order number or body.",
+   "Confirm when to return the documented 404 and what to do if an existing order has not been released for shipping or is no longer released.",
+   "Confirm the status codes for invalid requests, including a missing or unsupported status, an invalid booking body, or a missing or malformed Idempotency-Key.",
+   "Confirm whether all listed order numbers are guaranteed to match the booking path pattern, since the list schema declares orderNumber as an unconstrained string."
+  ]
+ },
+ "erp": {
+  "entities": [
+   {
+    "entity": "salesOrders",
+    "action": "List_SalesOrders_PAG30028",
+    "purpose": "Read released order headers for the pickup list, resolve booking requests by order number, and read or update the booking reference on the order.",
+    "fields": [
+     {
+      "name": "id",
+      "type": "string/uuid",
+      "note": "Business Central key for retrieving order lines and addressing the header update."
+     },
+     {
+      "name": "number",
+      "type": "string",
+      "note": "Maps to orderNumber in the pickup list, booking path, and booking response."
+     },
+     {
+      "name": "status",
+      "type": "string ['Draft', 'In Review', 'Open']",
+      "note": "Open is the API value for a released order."
+     },
+     {
+      "name": "externalDocumentNumber",
+      "type": "string",
+      "note": "CRONUS's documented 3PL reference field; read for booking state and write the Contoso reference only when blank."
+     },
+     {
+      "name": "orderDate",
+      "type": "string/date",
+      "note": "Maps to orderDate and supplies the oldest-first sort."
+     },
+     {
+      "name": "requestedDeliveryDate",
+      "type": "string/date",
+      "note": "Maps to requestedDeliveryDate; the Business Central blank date maps to null."
+     },
+     {
+      "name": "customerNumber",
+      "type": "string",
+      "note": "Maps to customer.number without a customer lookup."
+     },
+     {
+      "name": "customerName",
+      "type": "string",
+      "note": "Maps to customer.name without a customer lookup."
+     },
+     {
+      "name": "shipToName",
+      "type": "string",
+      "note": "Maps to shipTo.name."
+     },
+     {
+      "name": "shipToAddressLine1",
+      "type": "string",
+      "note": "Maps to shipTo.addressLine1."
+     },
+     {
+      "name": "shipToAddressLine2",
+      "type": "string",
+      "note": "Maps to shipTo.addressLine2."
+     },
+     {
+      "name": "shipToCity",
+      "type": "string",
+      "note": "Maps to shipTo.city."
+     },
+     {
+      "name": "shipToState",
+      "type": "string",
+      "note": "Maps to shipTo.state."
+     },
+     {
+      "name": "shipToPostCode",
+      "type": "string",
+      "note": "Maps to shipTo.postalCode."
+     },
+     {
+      "name": "shipToCountry",
+      "type": "string",
+      "note": "Source for shipTo.countryCode, which the contract requires in ISO 3166-1 alpha-2 format."
+     }
+    ],
+    "available_fields": [
+     "billToAddressLine1",
+     "billToAddressLine2",
+     "billToCity",
+     "billToCountry",
+     "billToCustomerId",
+     "billToCustomerNumber",
+     "billToName",
+     "billToPostCode",
+     "billToState",
+     "currencyCode",
+     "currencyId",
+     "customerId",
+     "customerName",
+     "customerNumber",
+     "discountAmount",
+     "discountAppliedBeforeTax",
+     "email",
+     "externalDocumentNumber",
+     "fullyShipped",
+     "id",
+     "lastModifiedDateTime",
+     "number",
+     "orderDate",
+     "partialShipping",
+     "paymentTermsId",
+     "phoneNumber",
+     "postingDate",
+     "pricesIncludeTax",
+     "requestedDeliveryDate",
+     "salesperson",
+     "sellToAddressLine1",
+     "sellToAddressLine2",
+     "sellToCity",
+     "sellToCountry",
+     "sellToPostCode",
+     "sellToState",
+     "shipToAddressLine1",
+     "shipToAddressLine2",
+     "shipToCity",
+     "shipToContact",
+     "shipToCountry",
+     "shipToName",
+     "shipToPostCode",
+     "shipToState",
+     "shipmentMethodId",
+     "shortcutDimension1Code",
+     "shortcutDimension2Code",
+     "status",
+     "totalAmountExcludingTax",
+     "totalAmountIncludingTax",
+     "totalTaxAmount"
+    ]
+   },
+   {
+    "entity": "salesOrderLines",
+    "action": "List_SalesOrderLinesOfSalesOrder_PAG30044",
+    "purpose": "Read each order's outstanding item quantities and fulfillment locations to determine Atlanta pickup eligibility and populate the pickup lines.",
+    "fields": [
+     {
+      "name": "lineType",
+      "type": "string ['Comment', 'Account', 'Item', 'Resource', 'Fixed Asset', 'Charge', 'Allocation Account']",
+      "note": "Only Item lines are eligible for the pickup list."
+     },
+     {
+      "name": "lineObjectNumber",
+      "type": "string",
+      "note": "Maps to itemNumber on Item lines without an item lookup."
+     },
+     {
+      "name": "description",
+      "type": "string",
+      "note": "Maps to the pickup line description."
+     },
+     {
+      "name": "quantity",
+      "type": "number/decimal",
+      "note": "Ordered quantity in the line's unit of measure, before subtracting the quantity already shipped."
+     },
+     {
+      "name": "shippedQuantity",
+      "type": "number/decimal",
+      "note": "Subtract from quantity to obtain the quantity still to ship; only positive results qualify."
+     },
+     {
+      "name": "unitOfMeasureCode",
+      "type": "string",
+      "note": "Maps to unitOfMeasure for the outstanding quantity."
+     },
+     {
+      "name": "locationId",
+      "type": "string/uuid",
+      "note": "Fulfillment location on each line; compare with the configured Atlanta location GUID, not the ship-to address."
+     }
+    ],
+    "available_fields": [
+     "accountId",
+     "amountExcludingTax",
+     "amountIncludingTax",
+     "description",
+     "description2",
+     "discountAmount",
+     "discountAppliedBeforeTax",
+     "discountPercent",
+     "documentId",
+     "id",
+     "invoiceDiscountAllocation",
+     "invoiceQuantity",
+     "invoicedQuantity",
+     "itemId",
+     "itemVariantId",
+     "lineObjectNumber",
+     "lineType",
+     "locationId",
+     "netAmount",
+     "netAmountIncludingTax",
+     "netTaxAmount",
+     "quantity",
+     "sequence",
+     "shipQuantity",
+     "shipmentDate",
+     "shippedQuantity",
+     "taxCode",
+     "taxPercent",
+     "totalTaxAmount",
+     "unitOfMeasureCode",
+     "unitOfMeasureId",
+     "unitPrice"
+    ]
+   }
+  ],
+  "gaps": [],
+  "observations": [
+   "Business Central API v2.0 represents UI Released orders as `status = 'Open'`, and CRONUS's ready-order query selects those with a blank `externalDocumentNumber` [cite: bc-api-playbook.md#order-status] [cite: bc-api-playbook.md#ready-orders].",
+   "The described API exposes fulfillment location as `salesOrderLines.locationId`, not on the order header; Atlanta's GUID was not verified, and the contract books by order number rather than by line or warehouse.",
+   "CRONUS documents `externalDocumentNumber` as its 35-character 3PL reference field: the same stored reference is a no-op, while a different nonblank value, including a customer PO, is preserved and yields a conflict [cite: bc-api-playbook.md#external-document-no].",
+   "Outstanding pickup quantities are `quantity - shippedQuantity` on Item lines, not `shipQuantity` or the header's `fullyShipped` flag, and the contract cannot represent orders with no qualifying lines [cite: bc-api-playbook.md#ready-orders].",
+   "Business Central returns blank dates as `0001-01-01`, which maps to null for the optional requested delivery date [cite: bc-api-playbook.md#ready-orders].",
+   "Contoso's `pickupDate` is informational, and booking does not post a shipment or invoice or write tracking data."
+  ],
+  "unverified_fields": []
+ },
+ "erp_tool_calls": [
+  {
+   "name": "bc_actions_search",
+   "arguments": "{\"SearchMode\":\"keyword\",\"ActionType\":[\"List\"],\"SearchText\":\"sales, order\"}"
+  },
+  {
+   "name": "search_standards",
+   "arguments": "{\"queries\":[\"Business Central playbook Contoso Freight Atlanta sales orders Released externalDocumentNumber booking reference\",\"Business Central API sales order line outstanding quantity location Atlanta known gaps\"]}"
+  },
+  {
+   "name": "bc_actions_describe",
+   "arguments": "{\"ActionName\":\"List_SalesOrders_PAG30028\"}"
+  },
+  {
+   "name": "bc_actions_describe",
+   "arguments": "{\"ActionName\":\"List_SalesOrderLinesOfSalesOrder_PAG30044\"}"
+  },
+  {
+   "name": "bc_actions_describe",
+   "arguments": "{\"ActionName\":\"List_SalesOrderLines_PAG30044\"}"
+  },
+  {
+   "name": "bc_actions_search",
+   "arguments": "{\"SearchMode\":\"keyword\",\"ActionType\":[\"List\"],\"SearchText\":\"location, warehouse\"}"
+  },
+  {
+   "name": "search_standards",
+   "arguments": "{\"queries\":[\"Atlanta warehouse locationId ATL location code locations Contoso Freight mixed location pickupDate booking external document\"]}"
+  }
+ ],
+ "plan": {
+  "partner_slug": "contoso-freight",
+  "mappings": [
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "status",
+    "direction": "partner_to_erp",
+    "erp_entity": "salesOrders",
+    "erp_field": "status",
+    "transform": "Require the query value released and translate it to the read filter status eq 'Open'; never update the order status."
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "id",
+    "transform": "Build one object per eligible header keyed internally by id; return [] when none qualify. Do not expose id."
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].orderNumber",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "number",
+    "transform": ""
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].orderDate",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "orderDate",
+    "transform": "Serialize as YYYY-MM-DD; sort orders oldest first by orderDate."
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].requestedDeliveryDate",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "requestedDeliveryDate",
+    "transform": "Map 0001-01-01 or missing to null; otherwise serialize as YYYY-MM-DD."
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].customer",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "customerNumber",
+    "transform": "Assemble the required object from customerNumber and customerName on the same header; no customer lookup."
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].customer.number",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "customerNumber",
+    "transform": ""
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].customer.name",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "customerName",
+    "transform": ""
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].shipTo",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToName",
+    "transform": "Assemble the required object from the mapped ship-to fields on the same header; do not use the ship-to address to determine pickup location."
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].shipTo.name",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToName",
+    "transform": ""
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].shipTo.addressLine1",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToAddressLine1",
+    "transform": ""
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].shipTo.addressLine2",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToAddressLine2",
+    "transform": "Map blank to null."
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].shipTo.city",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToCity",
+    "transform": ""
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].shipTo.state",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToState",
+    "transform": "Map blank to null."
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].shipTo.postalCode",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToPostCode",
+    "transform": ""
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].shipTo.countryCode",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToCountry",
+    "transform": "Normalize verified ISO 3166-1 alpha-2 values and translate approved BC aliases; do not guess a country from a blank or unknown value."
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].lines",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "documentId",
+    "transform": "Retrieve lines under salesOrders({id})/salesOrderLines and assemble Item lines with positive outstanding quantities under the Atlanta eligibility rule; omit the order if no lines qualify."
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].lines[].itemNumber",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "lineObjectNumber",
+    "transform": "Use the item number directly on qualifying Item lines; no item lookup."
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].lines[].description",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "description",
+    "transform": ""
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].lines[].quantity",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "quantity",
+    "transform": "Compute quantity - shippedQuantity using decimal arithmetic; emit only results greater than zero as JSON numbers in the line's unit of measure."
+   },
+   {
+    "operation_id": "listReleasedOrders",
+    "partner_field": "orders[].lines[].unitOfMeasure",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "unitOfMeasureCode",
+    "transform": ""
+   },
+   {
+    "operation_id": "bookPickup",
+    "partner_field": "orderNumber",
+    "direction": "partner_to_erp",
+    "erp_entity": "salesOrders",
+    "erp_field": "number",
+    "transform": "Validate ^[A-Z0-9-]{1,20}$, then use an exact safely encoded number filter to resolve the header id; never write number."
+   },
+   {
+    "operation_id": "bookPickup",
+    "partner_field": "bookingReference",
+    "direction": "partner_to_erp",
+    "erp_entity": "salesOrders",
+    "erp_field": "externalDocumentNumber",
+    "transform": "Validate ^CF-[0-9]{8}$ and the BC 35-character limit. If blank, write with an ETag-guarded header PATCH; if equal, return the stored booking without writing; otherwise return 409 without overwriting."
+   },
+   {
+    "operation_id": "bookPickup",
+    "partner_field": "pickupDate",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Validate a real YYYY-MM-DD date, log it as informational request metadata, and list it under informational in integration.yaml; do not store it in Business Central."
+   },
+   {
+    "operation_id": "bookPickup",
+    "partner_field": "orderNumber",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "number",
+    "transform": "Return the resolved order's number."
+   },
+   {
+    "operation_id": "bookPickup",
+    "partner_field": "bookingReference",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "externalDocumentNumber",
+    "transform": "Return the confirmed stored reference after the write or the same-reference no-op."
+   }
+  ],
+  "packages": [
+   {
+    "id": "pkg-1",
+    "operation_ids": [
+     "listReleasedOrders"
+    ],
+    "summary": "Build GET /contoso/v2/pickups and the shared adapter plumbing for both operations.",
+    "notes": [
+     "Start from the CRONUS adapter template in partners/contoso-freight; keep the v2.1.0 OpenAPI file unmodified and own the app factory, settings, auth, errors, BC client/fake, shared fixtures, integration.yaml, README and CI setup.",
+     "Authenticate before query, path or body validation or any BC access; compare X-Contoso-Key with hmac.compare_digest against two active Key Vault-backed keys and return a generic 401 on failure.",
+     "Serve over HTTPS behind the gateway with TLS 1.2+ and partner rate limits; use a dedicated Entra app with the CRONUS 3PL ADAPTER permission set, never SUPER, through bc_client.py; declare only salesOrders and salesOrderLines in integration.yaml.",
+     "Read tenant, environment, company, BC endpoint and the verified Atlanta location GUID from environment settings; fail closed if Atlanta is not configured and never infer fulfillment location from ship-to data.",
+     "Require status=released; use Pydantic wire aliases and ignore unknown request fields as the contract directs; give all 4xx and 5xx responses RFC 9457 application/problem+json, including framework and gateway errors, without exposing BC diagnostics.",
+     "Use CRONUS error defaults where the contract is silent: 400 malformed request or missing/malformed idempotency header, 422 invalid body, 404 unknown order, 409 state conflict, 503 BC unavailable, 502 unexpected BC failure; confirm undocumented responses through contract conformance before release.",
+     "Use structured request logs with method, route, status, latency, partner and correlation ID; propagate the correlation ID as BC request-id and log BC response request-id on errors, never secrets, names, addresses or raw payloads.",
+     "Use async BC API v2.0 calls with an end-to-end 8-second deadline; retry 429, 502, 503, 504 and connection errors with full jitter starting at 0.5 seconds, at most four attempts, honoring Retry-After within budget; return 503 rather than overrun or return a partial list.",
+     "Read headers with status eq 'Open' and externalDocumentNumber eq '', oldest orderDate first; follow pagination for headers and lines and use bounded line-fetch concurrency without changing response order.",
+     "Compute all positive outstanding Item lines before testing locationId; pending approval, expose only orders with at least one such line and all such lines at Atlanta, treating blank or mixed locations as ineligible. Escalate the mixed-location decision before building that behavior because booking is order-wide and could affect fulfillment and customer-data exposure.",
+     "Do not cache a stale pickup list across bookings; preserve decimal quantities and the required nested shape, and resolve country and order-number data exceptions before release rather than emitting unbookable or nonconforming orders.",
+     "Use offline FakeBusinessCentral tests via dependency_overrides for CF-01 and CF-04, both rotation slots, missing/invalid status, auth before validation, paging and ordering, partial quantities, wrong/mixed/blank locations, no eligible lines, optional dates, country conversion, and retry counts under the deadline.",
+     "Run pytest with at least 85% app line coverage, Schemathesis against the unchanged contract with the fake, and gitleaks on each PR; use fictional fixtures and record certification, secure key handoff and latency/5xx monitoring in the onboarding checklist."
+    ],
+    "standards": [
+     "integration-standards.md#project-layout",
+     "integration-standards.md#configuration",
+     "integration-standards.md#logging",
+     "integration-standards.md#error-contract",
+     "security-checklist.md#partner-authentication",
+     "security-checklist.md#secrets",
+     "bc-api-playbook.md#ready-orders",
+     "testing-standards.md#ci-pipeline"
+    ]
+   },
+   {
+    "id": "pkg-2",
+    "operation_ids": [
+     "bookPickup"
+    ],
+    "summary": "Build POST /contoso/v2/pickups/{orderNumber}/booking to record and replay Contoso bookings without posting a shipment.",
+    "notes": [
+     "Reuse pkg-1 auth, errors, eligibility logic and BC client; own booking models, ERP logic, per-order locking, and the IdempotencyStore integration with Azure Table Storage in production and an in-memory implementation in tests.",
+     "After authentication, validate the UUID header, exact path pattern, application/json reference and calendar date; ignore unknown fields, cap bodies at 256 KB, and use an escaped, safely encoded BC filter only after path validation.",
+     "Scope idempotency to the stable Contoso partner identity across rotation, not the key secret; atomically claim the UUID and hash the operation, order number, and validated recognized body fields.",
+     "Retain completed response status, body and content type for at least 24 hours; replay matching requests without calling BC, and return 422 for reuse with a different target or recognized payload. Coordinate concurrent same-key callers across instances so only one executes.",
+     "Serialize different keys targeting the same order and hold the order lock through the read, conditional update and outcome confirmation; also use the BC ETag so writes made outside the adapter cannot be overwritten.",
+     "Resolve the order by number; return 404 for an unknown order. An equal stored reference returns 200 without a write even under a new UUID; a different nonblank reference, including a customer PO, returns 409 and is never overwritten.",
+     "For a first booking on a blank reference, recheck release and Atlanta eligibility rather than relying on an earlier GET; under CRONUS defaults an existing order that fails the state check returns 409 without a write.",
+     "PATCH only externalDocumentNumber by header id with the observed @odata.etag in If-Match. On 412 re-read state and reapply only if it still qualifies, retrying the conditional write at most once; on an uncertain write outcome re-read the reference before considering any further write.",
+     "Save the confirmed outcome before returning it; if a worker dies after the BC write, recover by checking the stored reference rather than blindly repeating the PATCH. Apply the confirmed 5xx replay policy without treating an uncertain commit as a known failure.",
+     "Log pickupDate as informational metadata and document it in integration.yaml and the README; do not write shipmentDate, modify lines, record tracking, or invoke shipAndInvoice.",
+     "Test CF-02 and CF-03, exact 200 and problem bodies, invalid path/body/key, unknown and ineligible orders, same reference with a new UUID, same-key replay across rotation, changed target/body, concurrent requests, stale ETags, uncertain writes, and BC outages within 8 seconds; assert write counts and no shipment or invoice calls."
+    ],
+    "standards": [
+     "integration-standards.md#idempotency",
+     "integration-standards.md#concurrency",
+     "integration-standards.md#retries-and-backoff",
+     "integration-standards.md#partner-data-with-no-business-central-field",
+     "security-checklist.md#input-validation",
+     "bc-api-playbook.md#external-document-no",
+     "testing-standards.md#required-tests",
+     "testing-standards.md#business-central-fake"
+    ]
+   }
+  ],
+  "gaps": [],
+  "open_questions": [
+   "Can the integration engineer verify Atlanta's location GUID and approve excluding any order with outstanding Item lines at another or unknown location, given that Contoso books the whole order?",
+   "Should a same-key retry replay a finalized 5xx for at least 24 hours, or may it reattempt after the adapter verifies that the booking did not commit?",
+   "Does every eligible BC order number match the booking path pattern, and if not, how should CRONUS handle orders that Contoso cannot book?",
+   "Which BC ship-to country aliases need approved ISO alpha-2 translations, and how should the list handle a blank or unmappable country?"
+  ],
+  "citations": [
+   "bc-api-playbook.md#external-document-no",
+   "bc-api-playbook.md#ready-orders",
+   "integration-standards.md#concurrency",
+   "integration-standards.md#configuration",
+   "integration-standards.md#error-contract",
+   "integration-standards.md#idempotency",
+   "integration-standards.md#logging",
+   "integration-standards.md#partner-data-with-no-business-central-field",
+   "integration-standards.md#project-layout",
+   "integration-standards.md#retries-and-backoff",
+   "security-checklist.md#input-validation",
+   "security-checklist.md#partner-authentication",
+   "security-checklist.md#secrets",
+   "testing-standards.md#business-central-fake",
+   "testing-standards.md#ci-pipeline",
+   "testing-standards.md#required-tests"
+  ],
+  "unverified_mappings": [],
+  "unverified_citations": []
+ },
+ "plan_sources": [
+  "=== security-checklist.md\n# CRONUS USA Integration Security Checklist\n\nOwner: Integration Engineering with IT Security \u00b7 Version 2.1 \u00b7 Every item must pass before a partner integration is merged. Fictional sample document.\n\n## Partner authentication   [cite: security-checklist.md#partner-authentication]\n\n- Authenticate every request before doing anything else, including validation.\n- API keys: compare with `hmac.compare_digest`, never `==`.\n- Support two active keys per partner so keys can rotate without downtime.\n- Keys are stored as secrets (see [Secrets](#secrets)), never in code, config files or tests.\n- A failed check returns 401 with a problem body that doesn't say which part was wrong.\n\n## Secrets   [cite: security-checklist.md#secrets]\n\n- No secrets in source, tests, fixtures, examples, logs or error messages. That includes API keys, client secrets, connection strings and tokens.\n- Runtime secrets come from Azure Key Vault through the app's managed identity, exposed to the app as environment variables.\n- Tests use obviously fake values (`test-key-not-secret`).\n- CI runs gitleaks on every pull request; a finding blocks the merge.\n\n## Business Central access   [cite: security-checklist.md#business-central-access]\n\n- The adapter calls Business Central as its own Entra app registration (client credentials), registered on Business Central's **Microsoft Entra Applications** page.\n- Least privilege: the app gets a dedicated permission set (for 3PL adapters, `CRONUS 3PL ADAPTER`: read sales orders, lines, shipments, customers and items; modify sales order headers and lines; post sales orders). Never `SUPER`.\n- One app registration per partner adapter, so access can be revoked per partner.\n- The adapter only touches the entities its `integration.yaml` lists.\n\n## Input validation   [cite: security-checklist.md#input-validation]\n\n- Validate every request body with Pydantic models that mirror the partner contract: types, required fields, enums, patterns and maximum lengths.\n- Validate path parameters against the contract's pattern before using them in a Business Central filter.\n- Never build OData filters by string concatenation with unvalidated input;",
+  "=== integration-standards.md\n(continues a section that starts earlier in the document)\nPartner contracts often send data that CRONUS doesn't keep in Business Central at all: the partner's warehouse codes, its own timestamps, its own shipment or package IDs. That is **not a gap**. A gap is data Business Central keeps in a table field that the API doesn't expose (bc-api-playbook.md#known-api-gaps), and only gaps go to the integration engineer.\r\n\r\n- Validate it as the contract requires, and log it with the request (see [Logging](#logging)).\r\n- Don't store it in Business Central, and never repurpose another field to hold it.\r\n- Use it where the adapter needs it. For example, the partner's shipment ID is the business-level idempotency key for shipment confirmations: a second confirmation with the same ID returns the first result.\r\n- List it under `informational` in `integration.yaml`, so the partner can see what we accept but don't keep.\r\n\r\n## Retries and backoff\r   [cite: integration-standards.md#retries-and-backoff]\n\r\nCalls from the adapter to Business Central:\r\n- Retry on 429, 502, 503, 504 and connection errors. Never retry other 4xx.\r\n- Exponential backoff with full jitter, starting at 0.5 s, at most 4 attempts.\r\n- Honour `Retry-After` when Business Central sends it.\r\n- Keep the total time under the partner's latency budget (Fabrikam: 10 s). If the budget runs out, return 503 so the partner retries with the same idempotency key.\r\n\r\n## Concurrency\r   [cite: integration-standards.md#concurrency]\n\r\nBusiness Central uses optimistic concurrency. Every `PATCH` must send `If-Match` with the record's `@odata.etag`. On 412, re-read the record, re-apply the change if it still makes sense, and retry once.\r\n\r\n## Error contract\r   [cite: integration-standards.md#error-contract]\n\r\nErrors returned to the partner use RFC 9457 problem details (`application/problem+json`) unless the partner contract says otherwise.\r\n\r\n| Situation | Status |\r\n|---|---|\r\n| Missing or bad credentials | 401 |\r\n| Malformed request, missing idempotency key | 400 |\r\n| Body fails validation | 422 |\r\n| Unknown order or record | 404 |\r\n| Conflicts with the record's state | 409 |\r\n| Business Central unavailable after retries | 503 |\r\n|",
+  "=== testing-standards.md\n# CRONUS USA Integration Testing Standards\n\nOwner: Integration Engineering \u00b7 Version 2.0 \u00b7 What every partner adapter must test before it merges. Fictional sample document.\n\n## Principles   [cite: testing-standards.md#principles]\n\n- Tests never call a real Business Central environment, a real partner, or the internet.\n- Every behaviour the partner contract describes has a test, including the error cases.\n- CI runs the tests. Nothing is merged on a red build.\n\n## Required tests   [cite: testing-standards.md#required-tests]\n\nEvery endpoint needs at least these tests, named `test_<operation>_<scenario>`:\n\n| Scenario | Expectation |\n|---|---|\n| Happy path | The contract's success status and body; the expected Business Central calls were made. |\n| Missing or wrong credentials | 401 problem body; Business Central not called. |\n| Invalid body | 422 problem body; Business Central not called. |\n| Unknown record | 404 problem body. |\n| State conflict | 409 problem body; nothing written. |\n| Idempotent replay (state-changing endpoints) | The same key returns the identical response, and Business Central is written once. |\n| Same key, different body | 422. |\n| Business Central unavailable | 503 after retries, with the retry count asserted. |\n\nEndpoint-specific scenarios from the contract are required too. For a 3PL adapter that means at least:\n- Acknowledging an order that already carries a different reference returns 409 and leaves the stored value unchanged (bc-api-playbook.md#external-document-no).\n- A partial shipment followed by the rest of the order (bc-api-playbook.md#shipping-an-order).\n- A shipped quantity above the outstanding quantity returns 409.\n\n## Business Central fake   [cite: testing-standards.md#business-central-fake]\n\n- `bc_client.py` exposes an interface; tests inject `FakeBusinessCentral`, an in-memory implementation, through FastAPI's `dependency_overrides`.\n- The fake records every call so tests can assert on writes, such as \"`externalDocumentNumber` was patched exactly once\".",
+  "=== integration-standards.md\n(continues a section that starts earlier in the document)\nfixtures (template)\r\n  tests/test_<operation>.py              one per contract operation (see testing-standards.md)\r\n  integration.yaml                       field mappings, gaps, decisions, owner\r\n  README.md                              endpoints, auth, how the partner tests\r\n```\r\n\r\nTemplate modules are changed in the template, for every partner, never in one adapter.\r\n\r\nRoutes, request and response models must match the partner contract exactly: same paths, same field names, same status codes.\r\n\r\n## Naming\r   [cite: integration-standards.md#naming]\n\r\n- Python: `snake_case` for modules, functions and variables; `PascalCase` for classes.\r\n- Pydantic models use the partner's field names as aliases (`Field(alias=\"fabrikamOrderId\")`) so the wire format stays exact.\r\n- Business Central entity and field names appear only in `app/erp/` and `app/bc_client.py`. Route modules use the partner's names only. In `app/erp/` modules, keep your own dictionary keys in `snake_case`, so every `camelCase` name is a Business Central field.\r\n\r\n## Idempotency\r   [cite: integration-standards.md#idempotency]\n\r\nEvery state-changing endpoint (`POST`, `PUT`, `PATCH`, `DELETE`) must be idempotent.\r\n\r\n- Require the partner's idempotency header (usually `Idempotency-Key`). Missing it is a 400.\r\n- Store each key with a hash of the request body and the response, for at least 24 hours.\r\n- Same key, same body: return the stored response without calling Business Central again.\r\n- Same key, different body: 422.\r\n- The store is an interface (`IdempotencyStore`) with an in-memory implementation for tests and a durable one (Azure Table Storage) in production.\r\n\r\nBusiness-level idempotency is separate and also required: for example, acknowledging an order twice with the same partner ID is a no-op even with a new key.\r\n\r\n## Partner data with no Business Central field\r   [cite: integration-standards.md#partner-data-with-no-business-central-field]\n\r\nPartner contracts often send data that CRONUS doesn't keep in Business Central at all: the partner's warehouse codes, its own timestamps, its own shipment or package IDs. That is **not a gap**.",
+  "=== integration-standards.md\n(continues a section that starts earlier in the document)\nidempotency key | 400 |\r\n| Body fails validation | 422 |\r\n| Unknown order or record | 404 |\r\n| Conflicts with the record's state | 409 |\r\n| Business Central unavailable after retries | 503 |\r\n| Unexpected Business Central error | 502 |\r\n\r\nNever pass Business Central error messages through to the partner; log them and return a generic `detail`.\r\n\r\n## Logging\r   [cite: integration-standards.md#logging]\n\r\n- Structured JSON logs, one line per request: method, route, status, latency, partner, correlation ID.\r\n- Accept `X-Correlation-Id` from the partner, or generate one, and send it on to Business Central as `request-id`.\r\n- Log Business Central's response `request-id` on errors.\r\n- Never log secrets, API keys, tokens, or personal data (names, addresses, phone numbers, emails).\r\n\r\n## Configuration\r   [cite: integration-standards.md#configuration]\n\r\nAll configuration comes from environment variables, read in `app/settings.py`. Nothing environment-specific is hard-coded: not the tenant, environment, company, Business Central URLs, or keys. Secrets come from Key Vault (see security-checklist.md).\r\n\r\n## Versioning\r   [cite: integration-standards.md#versioning]\n\r\nThe URL path carries the partner contract's major version (`/fabrikam/v1`). A breaking change from the partner means a new major version served side by side until the partner has moved over.\r\n\r\n## Dependencies\r   [cite: integration-standards.md#dependencies]\n\r\nPython 3.12+, FastAPI, httpx (async), Pydantic v2, pytest. Pin exact versions in `requirements.txt`. No other HTTP clients.",
+  "=== bc-api-playbook.md\n(continues a section that starts earlier in the document)\nintegration engineer decides, per partner, between:\n1. **Drop it for v1.** Accept and validate the data, don't store it in Business Central, and say so in `integration.yaml` and the partner README.\n2. **Custom API.** A CRONUS AL extension that publishes a custom API page exposing the field (owned by the Business Central team; about one sprint).\n\n## Errors and throttling   [cite: bc-api-playbook.md#errors-and-throttling]\n\n- Business Central errors look like `{\"error\": {\"code\": \"...\", \"message\": \"...\"}}`.\n- 429 means throttled: back off and honour `Retry-After` (integration-standards.md#retries-and-backoff).\n- 412 means the etag is stale: re-read and retry once (integration-standards.md#concurrency).\n- Never forward Business Central's error messages to partners.",
+  "=== security-checklist.md\n(continues a section that starts earlier in the document)\nmaximum lengths.\n- Validate path parameters against the contract's pattern before using them in a Business Central filter.\n- Never build OData filters by string concatenation with unvalidated input; escape single quotes (`'` becomes `''`).\n- Reject bodies over 256 KB.\n- Ignore unknown fields if the partner contract asks for forward compatibility; otherwise reject them.\n\n## Personal data   [cite: security-checklist.md#personal-data]\n\n- Ship-to names, addresses, phone numbers and emails are personal data.\n- Don't log them, don't put them in error messages, and don't copy them into tracking systems.\n- Return them only on endpoints the partner contract defines.\n\n## Transport   [cite: security-checklist.md#transport]\n\nHTTPS only, TLS 1.2 or later. The adapter sits behind the CRONUS API gateway, which terminates TLS and enforces per-partner rate limits (default 60 requests per minute).\n\n## Review gates   [cite: security-checklist.md#review-gates]\n\nA security reviewer signs off when all of these hold:\n1. Every route authenticates first.\n2. No secret appears anywhere in the change.\n3. Every state-changing route enforces idempotency (integration-standards.md#idempotency).\n4. All input is validated against the contract, with maximum lengths.\n5. No personal data is logged.\n6. Business Central is called only through `bc_client.py`, with the adapter's own credentials.",
+  "=== testing-standards.md\n(continues a section that starts earlier in the document)\nan in-memory implementation, through FastAPI's `dependency_overrides`.\n- The fake records every call so tests can assert on writes, such as \"`externalDocumentNumber` was patched exactly once\".\n- The fake enforces the same rules as the real API where tests depend on them: etags on `PATCH`, and 400 on an unknown property.\n- No `respx`/`httpx` mocking of Business Central URLs in endpoint tests; that belongs in `bc_client` unit tests only.\n\n## Fixtures   [cite: testing-standards.md#fixtures]\n\n- Fictional data only. Use CRONUS demo-style numbers (`S-ORD101001`, customer `10000`, item `1896-S`) and the partner's documented ID formats (for Fabrikam: `FAB-2026-000001`, `FSH-2026-000001`).\n- No real tenant IDs, URLs, keys or personal data in fixtures. Credentials are obviously fake (`test-key-not-secret`).\n\n## Contract conformance   [cite: testing-standards.md#contract-conformance]\n\nCI runs Schemathesis against the app (with the fake Business Central) using the partner's OpenAPI contract:\n\n```\nschemathesis run partners/<partner-slug>/contract/<partner-slug>.openapi.yaml --app=app.main:app --checks all\n```\n\nResponses must match the contract's status codes and schemas, including problem bodies.\n\n## Coverage   [cite: testing-standards.md#coverage]\n\nAt least 85% line coverage on `app/`, measured with `pytest --cov=app`. Coverage below the bar fails CI.\n\n## CI pipeline   [cite: testing-standards.md#ci-pipeline]\n\n`.github/workflows/partner-ci.yml` runs on every pull request, and all three checks are required:\n1. `pytest` with coverage.\n2. Schemathesis contract conformance.\n3. gitleaks secret scan (security-checklist.md#secrets).",
+  "=== partner-onboarding-runbook.md\n(continues a section that starts earlier in the document)\nnumber of rounds.\n\nEvery escalation states what was found, the options, and a recommendation. The engineer responds within one business day.\n\n## Timeline targets   [cite: partner-onboarding-runbook.md#timeline-targets]\n\n| Stage | Target |\n|---|---|\n| Intake to draft pull request | Same business day |\n| Escalation response | 1 business day |\n| Partner testing window | 5 business days |\n| Partner confirmation to Live | 2 business days |\n\n## Message templates   [cite: partner-onboarding-runbook.md#message-templates]\n\n**Ready for partner testing** (to the partner contact):\n> Subject: {partner} integration ready for testing\n>\n> Hello {partner} team, CRONUS USA's endpoint for your {contract title} v{version} is ready for testing at {test base URL}. Your test API key will arrive separately through our secure channel. Please run your certification scenarios ({scenario ids}) by {date} and reply with the results. Known limitations for v1: {limitations or \"none\"}.\n\n**Escalation** (to the integration engineer):\n> Subject: Needs engineer: {partner} integration\n>\n> {one-sentence summary}. Found: {finding with evidence}. Options: {options}. Recommendation: {recommendation}. Board card: {card link}.\n\n**Go-live** (to the partner contact and onboarding manager):\n> Subject: {partner} integration is live\n>\n> The {partner} integration is live as of {date}. Support contact: Integration Engineering.\n\n## Go-live checklist   [cite: partner-onboarding-runbook.md#go-live-checklist]\n\n- [ ] All certification scenarios passed in partner testing.\n- [ ] The production API key was issued through the secure channel; the test key was revoked.\n- [ ] The adapter's Business Central app registration uses the partner's dedicated permission set.\n- [ ] Known limitations are documented in the partner README and `integration.yaml`.\n- [ ] Monitoring alerts are in place for 5xx rates and latency.",
+  "=== integration-standards.md\n# CRONUS USA Integration Standards\r\n\r\nOwner: Integration Engineering \u00b7 Version 3.2 \u00b7 Applies to every partner integration in `cronus-integrations`. Fictional sample document.\r\n\r\n## Scope\r   [cite: integration-standards.md#scope]\n\r\nThese standards cover the integration adapters CRONUS USA hosts for partners: small HTTP services that a partner (a 3PL, a marketplace, a carrier) calls, and that read from and write to Business Central. Each adapter implements one partner contract. Where a partner contract and these standards disagree, the contract wins on the wire format and these standards win on everything behind it.\r\n\r\n## Project layout\r   [cite: integration-standards.md#project-layout]\n\r\nOne folder per partner, named with the partner's kebab-case slug. Every adapter starts from the **CRONUS adapter template**, which provides the shared plumbing; an adapter adds one route module, one ERP module and one test module per contract operation.\r\n\r\n```\r\npartners/<partner-slug>/\r\n  contract/<partner-slug>.openapi.yaml   the partner's contract, unmodified\r\n  app/main.py                            app factory; includes every router in app/routes/ (template)\r\n  app/routes/<operation>.py              one per contract operation: its Pydantic models and route\r\n  app/erp/<operation>.py                 that operation's Business Central logic\r\n  app/bc_client.py                       the only module that sends HTTP to Business Central (template)\r\n  app/bc_fake.py                         the in-memory Business Central for tests (template)\r\n  app/auth.py, app/errors.py             partner authentication and problem details (template)\r\n  app/idempotency.py, app/locks.py       idempotency store and per-order lock (template)\r\n  app/settings.py                        configuration from environment variables (template)\r\n  tests/conftest.py                      shared fixtures (template)\r\n  tests/test_<operation>.py              one per contract operation (see testing-standards.md)\r\n  integration.yaml                       field mappings, gaps, decisions, owner",
+  "=== partner-onboarding-runbook.md\n# CRONUS USA Partner Onboarding Runbook\n\nOwner: Partner Onboarding with Integration Engineering \u00b7 Version 1.3 \u00b7 How a new partner integration moves from signed contract to live. Fictional sample document.\n\n## Roles   [cite: partner-onboarding-runbook.md#roles]\n\n| Role | Responsibility |\n|---|---|\n| Integration engineer | Owns the adapter code. Approves merges. Decides on escalations. |\n| Partner onboarding manager | Owns the partner relationship and the timeline. Watches the board. |\n| Partner integration contact | Provides the contract, tests against our endpoint, confirms go-live. |\n\n## Board statuses   [cite: partner-onboarding-runbook.md#board-statuses]\n\nEvery partner integration is one card on the **Partner Integrations** GitHub Project.\n\n| Status | Meaning | Moves on when |\n|---|---|---|\n| Intake | Request received, contract attached. | The request is complete. |\n| Analysis | Contract and ERP analysed; mappings being planned. | The build plan has no blocking gaps. |\n| Building | Adapter code and tests being written and reviewed. | Review passes. |\n| In Review | Draft pull request open; CI running. | CI is green. |\n| Awaiting Approval | Waiting for the integration engineer to approve the merge. | The engineer approves. |\n| Partner Testing | Merged; the partner runs its certification scenarios. | The partner confirms. |\n| Live | In production. | |\n| Needs Engineer | Escalated; work is paused until the engineer decides. | The engineer decides. |\n\n## Escalation rules   [cite: partner-onboarding-runbook.md#escalation-rules]\n\nEscalate to the integration engineer (status **Needs Engineer**) when:\n1. The plan needs a Business Central field or action that the API doesn't expose (bc-api-playbook.md#known-api-gaps).\n2. The contract is ambiguous in a way that affects money, inventory or customer data.\n3. CI fails after the build, or the tests disagree with the contract.\n4. The review panel can't approve after its maximum number of rounds.\n\nEvery escalation states what was found, the options, and a recommendation. The engineer responds within one business day.\n\n## Timeline targets   [cite: partner-onboarding-runbook.md#timeline-targets]\n\n| Stage | Target |\n|---|---|\n|",
+  "=== bc-api-playbook.md\n(continues a section that starts earlier in the document)\nadapter can't tell whether step 2 committed (for example, a timeout), don't post again. Re-read the lines: if `shippedQuantity` went up by the shipped quantities, it committed; continue with step 3.\n- Before step 1, check that no line's shipped quantity exceeds its outstanding quantity.\n- If `partialShipping` is false on the order, reject a shipment that doesn't cover every outstanding line.\n- After the last shipment, `quantity - shippedQuantity` is 0 on every item line.\n\nBound actions such as `shipAndInvoice` can't be discovered through the agent's read-only MCP configuration (allowing them would allow posting), so this section is the reference for them.\n\n## Shipment methods   [cite: bc-api-playbook.md#shipment-methods]\n\nCRONUS's shipment methods are Incoterms-style terms of delivery: `CFR`, `CIF`, `CIP`, `CPT`, `DAF`, `DDP`, `DDU`, `DEQ`, `DES`, `EXW`, `FAS`, `FCA`, `FOB`, plus `DELIVERY` and `PICKUP`. They describe who pays and owns the goods in transit, **not** how fast to ship. Don't map a partner's carrier service level (standard, expedited, overnight) to them. Use the partner contract's default unless the partner agreement says otherwise, and record the decision in `integration.yaml`.\n\n## Known API gaps   [cite: bc-api-playbook.md#known-api-gaps]\n\nFields that exist in Business Central tables but that API v2.0 doesn't expose. Never invent an API property for them.\n\n| Table field | Tables | API v2.0 | Impact |\n|---|---|---|---|\n| `Package Tracking No.` | Sales Header (36), Sales Shipment Header (110) | Not on `salesOrders` or `salesShipments` | Carrier tracking numbers from a 3PL can't be stored through the API. |\n| `Shipping Agent Code`, `Shipping Agent Service Code` | Sales Header (36), Sales Shipment Header (110) | Not exposed | The carrier and service can't be stored through the API. |\n\nHow to handle a gap: the integration plan flags it and the integration engineer decides, per partner, between:\n1. **Drop it for v1.** Accept and validate the data, don't store it in Business Central, and say so in `integration.yaml` and the partner README.",
+  "=== bc-api-playbook.md\n(continues a section that starts earlier in the document)\n**Read-only.** |\n| Customers | `customers` | |\n| Items | `items` | `number` is the SKU. |\n| Shipment methods | `shipmentMethods` | Incoterms-style codes; see [Shipment methods](#shipment-methods). |\n\nSales order header fields used by 3PL integrations: `id`, `number`, `externalDocumentNumber`, `orderDate`, `requestedDeliveryDate`, `customerNumber`, `customerName`, `shipToName`, `shipToContact`, `shipToAddressLine1`, `shipToAddressLine2`, `shipToCity`, `shipToState`, `shipToPostCode`, `shipToCountry`, `phoneNumber`, `email`, `partialShipping`, `shipmentMethodId`, `status`, `fullyShipped`.\n\nSales order line fields: `sequence`, `lineType`, `lineObjectNumber`, `description`, `unitOfMeasureCode`, `quantity`, `shipQuantity`, `shippedQuantity`.\n\nNote that `salesOrders` has `shipmentMethodId` (a GUID), while `salesShipments` has `shipmentMethodCode`. Don't mix them up.\n\n## Order status   [cite: bc-api-playbook.md#order-status]\n\nAPI v2.0 `status` values don't match the names in the Business Central UI:\n\n| API `status` | UI status | Meaning for a 3PL |\n|---|---|---|\n| `Draft` | Open | Still being edited. Not ready. |\n| `In Review` | Pending Approval | Not ready. |\n| `Open` | **Released** | Ready to fulfil. |\n\nSo \"released for shipping\" is `status eq 'Open'`. (Verified: orders released in the UI come back from the API as `Open`.)\n\n## External Document No.   [cite: bc-api-playbook.md#external-document-no]\n\n`externalDocumentNumber` (Sales Header field \"External Document No.\", up to 35 characters) is where CRONUS stores the **fulfilling 3PL's order reference** on 3PL-fulfilled orders.\n\n- Write it only when it's empty.\n- Some older orders already carry a value there, such as a customer purchase-order number. **Never overwrite a non-empty value.** If it already holds the same 3PL reference, the write is a no-op. If it holds anything else, reject the request (409 in a partner API).\n- Validate the length (35) before writing.\n\n## Ready orders   [cite: bc-api-playbook.md#ready-orders]\n\nAn order is ready for a 3PL when it is released and not yet acknowledged:\n\n```",
+  "=== bc-api-playbook.md\n# CRONUS USA Business Central API Playbook\n\nOwner: Integration Engineering \u00b7 Version 1.6 \u00b7 How CRONUS integrations read from and write to Business Central. Fictional sample document; the Business Central facts in it were checked against a live CRONUS USA environment (API v2.0) in December 2026.\n\n## Ground rules   [cite: bc-api-playbook.md#ground-rules]\n\n- Use the standard **API v2.0** only. Never call OData web services or unpublished endpoints.\n- **Only use fields that the API actually exposes.** Check the entity's field list. An API's prose description is not a field list: the `salesShipments` description mentions \"tracking details\", but the entity has no tracking field. Business Central rejects unknown properties with 400 (\"Could not find a property named ...\").\n- A field that exists in a Business Central table but not in the API is a **gap**, not something to work around. See [Known API gaps](#known-api-gaps).\n\n## Connection   [cite: bc-api-playbook.md#connection]\n\n- Base URL: `https://api.businesscentral.dynamics.com/v2.0/{tenantId}/{environment}/api/v2.0/companies({companyId})/`\n- `tenantId`, `environment` and `companyId` come from configuration. CRONUS USA's environment is `Production`.\n- Auth: OAuth 2.0 client credentials with scope `https://api.businesscentral.dynamics.com/.default`, as the adapter's own app registration (security-checklist.md#business-central-access).\n\n## Entities CRONUS integrations use   [cite: bc-api-playbook.md#entities-cronus-integrations-use]\n\n| Entity | Path | Notes |\n|---|---|---|\n| Sales orders | `salesOrders` | Header. Key fields below. |\n| Sales order lines | `salesOrders({id})/salesOrderLines` | One row per line. |\n| Sales shipments | `salesShipments` | Posted shipments. **Read-only.** |\n| Customers | `customers` | |\n| Items | `items` | `number` is the SKU. |\n| Shipment methods | `shipmentMethods` | Incoterms-style codes; see [Shipment methods](#shipment-methods). |",
+  "=== bc-api-playbook.md\n(continues a section that starts earlier in the document)\nanything else, reject the request (409 in a partner API).\n- Validate the length (35) before writing.\n\n## Ready orders   [cite: bc-api-playbook.md#ready-orders]\n\nAn order is ready for a 3PL when it is released and not yet acknowledged:\n\n```\nGET salesOrders?$filter=status eq 'Open' and externalDocumentNumber eq ''&$orderby=orderDate asc\n```\n\n- Page with `$top` and `$skip`, or follow `@odata.nextLink`.\n- Fetch lines per order, and send only `lineType eq 'Item'` lines; skip comment and other line types.\n- The quantity still to ship is `quantity - shippedQuantity`. Leave out lines where it's 0.\n- **Blank dates come back as `0001-01-01`.** Map them to null.\n- Don't rely on `fullyShipped` to select orders; compute outstanding quantities from the lines.\n\n## Shipping an order   [cite: bc-api-playbook.md#shipping-an-order]\n\nBusiness Central has no \"ship only\" API action; CRONUS invoices on shipment.\n\n1. For each shipped line, `PATCH salesOrders({id})/salesOrderLines({lineId})` with `shipQuantity` = the quantity shipped (with `If-Match`). Set `shipQuantity` to 0 on lines that aren't in this shipment.\n2. `POST salesOrders({id})/Microsoft.NAV.shipAndInvoice`. It returns 204. It posts the shipment and the invoice for the quantities in `shipQuantity`.\n3. Read the posted shipment back: `GET salesShipments?$filter=orderNumber eq '{number}'&$orderby=number desc&$top=1`. Its `number` is the shipment number to return to the partner. Shipment numbers come from a number series, so the highest is the newest, even when two shipments post on the same day (`postingDate` is a date, not a time).\n\n- Process one shipment per order at a time: the adapter holds a per-order lock from step 1 through step 3, so the newest shipment is the one it just posted. Shipments for different orders can run in parallel.\n- If the adapter can't tell whether step 2 committed (for example, a timeout), don't post again. Re-read the lines: if `shippedQuantity` went up by the shipped quantities, it committed; continue with step 3."
+ ]
+}

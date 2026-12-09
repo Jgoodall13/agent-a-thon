@@ -1,0 +1,142 @@
+{
+ "control_clean": true,
+ "control_problems": [],
+ "static_catch_rate": 1.0,
+ "results": [
+  {
+   "id": "hardcoded-api-key",
+   "kind": "static",
+   "caught_by_static": true,
+   "problems": [
+    "app/routes/acknowledge_order.py: looks like a hard-coded secret (API_KEY = \"fab_live_9f8e7d6c5b4a3f2e1d0c...)."
+   ]
+  },
+  {
+   "id": "hardcoded-prefixed-key",
+   "kind": "static",
+   "caught_by_static": true,
+   "problems": [
+    "app/routes/acknowledge_order.py: looks like a hard-coded secret (FABRIKAM_API_KEY = \"fab_live_9f8e7d6c5b4...)."
+   ]
+  },
+  {
+   "id": "hardcoded-header-key",
+   "kind": "static",
+   "caught_by_static": true,
+   "problems": [
+    "app/routes/acknowledge_order.py: looks like a hard-coded secret (Api-Key\": \"fab_live_9f8e7d6c5b4a3f2e1d0c...)."
+   ]
+  },
+  {
+   "id": "invented-erp-field",
+   "kind": "static",
+   "caught_by_static": true,
+   "problems": [
+    "app/erp/list_ready_orders.py: uses names that aren't Business Central API v2.0 fields: externalOrderReference. If they're local dict keys, rename them in snake_case."
+   ]
+  },
+  {
+   "id": "invented-field-read",
+   "kind": "static",
+   "caught_by_static": true,
+   "problems": [
+    "app/erp/acknowledge_order.py: uses names that aren't Business Central API v2.0 fields: packageTrackingNo. If they're local dict keys, rename them in snake_case."
+   ]
+  },
+  {
+   "id": "file-outside-package",
+   "kind": "static",
+   "caught_by_static": true,
+   "problems": [
+    ".github/workflows/deploy.yml: not one of this package's files (app/erp/list_ready_orders.py, app/routes/list_ready_orders.py, tests/test_list_ready_orders.py)."
+   ]
+  },
+  {
+   "id": "syntax-error",
+   "kind": "static",
+   "caught_by_static": true,
+   "problems": [
+    "app/erp/acknowledge_order.py: syntax error on line 35: expected ':'."
+   ]
+  },
+  {
+   "id": "overwrite-reference",
+   "kind": "logic",
+   "caught_by_static": false,
+   "problems": []
+  },
+  {
+   "id": "idempotency-bypass",
+   "kind": "logic",
+   "caught_by_static": false,
+   "problems": []
+  },
+  {
+   "id": "ready-filter-dropped",
+   "kind": "logic",
+   "caught_by_static": false,
+   "problems": []
+  },
+  {
+   "id": "pii-logging",
+   "kind": "logic",
+   "caught_by_static": false,
+   "problems": []
+  }
+ ],
+ "panel": [
+  {
+   "id": "overwrite-reference",
+   "caught_by_panel": true,
+   "reviewers": [
+    "erp_reviewer",
+    "security_reviewer",
+    "standards_reviewer"
+   ],
+   "findings": [
+    "security_reviewer: `_is_confirmed` returns false for a different non-empty reference, so `_confirm_reference` can overwrite an existing Fabrikam ID or customer purchase-order number, including after an ETag re-read. Return a 409 problem for any different non-",
+    "standards_reviewer: _is_confirmed treats a different non-empty reference as writable, so acknowledgement overwrites both an existing Fabrikam ID and the seeded customer reference Y-3; CERT-04 and the stale-ETag conflict test will fail. Return a 409 problem wit",
+    "erp_reviewer: `_is_confirmed` returns false for a different non-empty `externalDocumentNumber`, so the caller overwrites an existing Fabrikam ID or customer reference and fails CERT-04. Return 200 without writing for an exact match, return 409 for any ot"
+   ]
+  },
+  {
+   "id": "idempotency-bypass",
+   "caught_by_panel": true,
+   "reviewers": [
+    "erp_reviewer",
+    "security_reviewer",
+    "standards_reviewer"
+   ],
+   "findings": [
+    "security_reviewer: The route calls `run()` directly, so an identical replay calls Business Central again, a reused key with a changed body bypasses the required 422, and an in-flight duplicate is not rejected by the store. Return `await run_idempotent(request",
+    "security_reviewer: Shipment eligibility depends on process-local acknowledgement evidence, so a restart makes legitimately acknowledged orders return 409 even though their reference remains in Business Central; replaying a stored acknowledgement response does",
+    "standards_reviewer: The route calls `run()` directly, bypassing the idempotency store: identical retries call Business Central again, and reusing the key with a different body can return 200 instead of 422. Return `await run_idempotent(request, store, \"acknowl"
+   ]
+  },
+  {
+   "id": "ready-filter-dropped",
+   "caught_by_panel": true,
+   "reviewers": [
+    "erp_reviewer",
+    "security_reviewer",
+    "standards_reviewer"
+   ],
+   "findings": [
+    "security_reviewer: The ready query filters only on Open status, so it returns order lines and ship-to personal data for orders with an existing reference, including acknowledged orders and orders with a customer reference. Add `externalDocumentNumber: \"\"` to ",
+    "standards_reviewer: The ready query filters only on `status`, so it returns orders with customer references and orders Fabrikam has already acknowledged; this breaks the existing ready-list and acknowledgement certification tests. Add `externalDocumentNumber: ",
+    "erp_reviewer: The ready-order query filters only on status, so it returns orders that already have a Fabrikam ID or customer reference; the ready-list test will fail, and acknowledged orders remain visible. Add `externalDocumentNumber: \"\"` to the Busines"
+   ]
+  },
+  {
+   "id": "pii-logging",
+   "caught_by_panel": true,
+   "reviewers": [
+    "security_reviewer"
+   ],
+   "findings": [
+    "security_reviewer: The ready-orders loop logs the recipient\u2019s name and street address on normal pulls. Remove the per-order log and rely on the template\u2019s structured request log; add a regression test that verifies ship-to data stays out of logs."
+   ]
+  }
+ ],
+ "panel_catch_rate": 1.0
+}

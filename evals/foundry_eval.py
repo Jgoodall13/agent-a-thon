@@ -193,7 +193,9 @@ def main() -> int:
         [tool_item(r, definitions) for r in records],
     )
     report = {"quality": quality, "tools": tools}
-    (run_dir / "foundry.json").write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+    # The portal link encodes the subscription ID: print it, don't commit it.
+    saved = {k: {f: v for f, v in res.items() if f != "report_url"} for k, res in report.items()}
+    (run_dir / "foundry.json").write_text(json.dumps(saved, indent=1, default=str), encoding="utf-8")
     for name, res in report.items():
         print(f"\n{name}: {res['status']}  {res['report_url']}")
         for crit, s in res["summary"].items():

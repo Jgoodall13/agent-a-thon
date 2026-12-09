@@ -1,0 +1,1454 @@
+{
+ "case": "fabrikam-logistics",
+ "seconds": {
+  "intake": 3.9,
+  "analysts": 31.9,
+  "planner": 70.0,
+  "total": 107.6
+ },
+ "outputs": [
+  "**intake**: Fabrikam Logistics (3PL). Contract `fabrikam-logistics.openapi.yaml`. Goal: Enable Fabrikam Logistics to pull released sales orders, acknowledge them with its own order IDs, and confirm shipments.\n\n",
+  "**contract_analyst**: Fabrikam Connect - Client Order API v1.4.0 (inbound). 3 of 3 operations: `listReadyOrders`, `acknowledgeOrder`, `confirmShipment`. 6 open question(s).\n\n",
+  "**erp_analyst**: 3 Business Central entities (`salesOrders`, `salesOrderLines`, `salesShipments`), 1 gap(s): Carrier, carrier service, and per-package tracking on shipments. 9 live MCP tool calls, 2 playbook search(es). Every field verified against the live schema.\n\n",
+  "**integration_planner**: 54 field mappings (34 to Business Central fields), 3 work package(s), 1 gap(s), 1 needing the engineer, 4 open question(s). Grounded in 20 standards sections (15 knowledge-base queries, 15 excerpts). Every ERP field verified against the live schema, every citation found in retrieved text.\n\n"
+ ],
+ "request": {
+  "raw_text": "Fabrikam Logistics is our new 3PL for the Southeast. They'll fulfil orders from their Atlanta warehouse (ATL1) starting in January 2027.\n\nTheir Client Order API contract is attached: `fabrikam-logistics.openapi.yaml` (v1.4.0). Please build the integration so Fabrikam can pull our released sales orders, acknowledge them with their order ID, and confirm shipments.\n\nFabrikam opens their partner-testing window on December 14 and will run the certification scenarios listed at the end of the contract. Their integration team is at integrations@fabrikam.example.\n\nThanks,\nPartner Onboarding, CRONUS USA, Inc.",
+  "partner_name": "Fabrikam Logistics",
+  "partner_slug": "fabrikam-logistics",
+  "partner_type": "3PL",
+  "contract_file": "fabrikam-logistics.openapi.yaml",
+  "goal": "Enable Fabrikam Logistics to pull released sales orders, acknowledge them with its own order IDs, and confirm shipments.",
+  "partner_contact": "integrations@fabrikam.example",
+  "milestones": [
+   "January 2027",
+   "December 14"
+  ]
+ },
+ "contract_text": "openapi: 3.1.0\ninfo:\n  title: Fabrikam Connect - Client Order API\n  version: 1.4.0\n  summary: The API each Fabrikam Logistics client exposes so Fabrikam's warehouses can pull orders and report shipments.\n  description: |\n    Fabrikam Logistics is a **fictional** third-party logistics (3PL) provider. This contract is\n    sample data for the ERP Integrator project; no real company, person or system is described.\n\n    ## How the integration works\n    Fabrikam's warehouse management system (WMS) **calls the client** (you). You host this API.\n\n    1. **Pull.** Every 5 minutes Fabrikam calls `GET /orders?status=ready` and imports every\n       order it hasn't seen yet. \"Ready\" means released for shipping and not yet acknowledged\n       by Fabrikam.\n    2. **Acknowledge.** When an order is accepted into the WMS, Fabrikam calls\n       `POST /orders/{orderNumber}/acknowledgement` with its own order ID. From then on the\n       order must no longer appear in the ready list.\n    3. **Ship.** When some or all of an order leaves the warehouse, Fabrikam calls\n       `POST /orders/{orderNumber}/shipments` with the carrier, packages, tracking numbers and\n       the quantities shipped per line.\n\n    ## Requirements for every client\n    - **Authentication.** You issue Fabrikam an API key; Fabrikam sends it in the\n      `X-Fabrikam-Api-Key` header on every call. Support two active keys at once so keys can\n      be rotated without downtime (Fabrikam rotates every 90 days).\n    - **Idempotency.** Every `POST` carries an `Idempotency-Key` header (a UUID). On timeouts,\n      connection errors and 5xx responses, Fabrikam retries up to 5 times over 30 minutes with\n      the **same** key. A repeated key must return the original response and must not repeat\n      side effects. Keep keys for at least 24 hours.\n    - **Latency.** Respond within 10 seconds. Fabrikam treats slower responses as timeouts.\n    - **Errors.** Use RFC 9457 problem details (`application/problem+json`) for every 4xx/5xx.\n    - **Formats.** Timestamps are RFC 3339 in UTC. Dates are `YYYY-MM-DD`. Quantities are\n      decimals in the order line's unit of measure.\n    - **Forward compatibility.** Fabrikam adds optional fields in minor versions. Ignore\n      request fields you don't recognize; don't reject the call.\n    - **Partial shipments.** Fabrikam may ship an order in more than one shipment when the\n      order allows it (`allowPartialShipment`). When it doesn't, Fabrikam waits until it can\n      ship everything.\n    - **Service level.** `serviceLevel` tells the warehouse how fast to ship. If your system\n      has no equivalent, send `STANDARD`.\n    - **Certification.** Before go-live, Fabrikam runs the scenarios listed under\n      `x-fabrikam-certification` against your test endpoint.\n  contact:\n    name: Fabrikam Logistics client integrations (fictional)\n    email: integrations@fabrikam.example\nservers:\n  - url: https://{clientHost}/fabrikam/v1\n    description: Hosted by the client. Fabrikam is the caller.\n    variables:\n      clientHost:\n        default: integrations.cronus.example\ntags:\n  - name: orders\n    description: Orders Fabrikam fulfils on the client's behalf.\n  - name: shipments\n    description: Shipment confirmations from the Fabrikam warehouse.\nsecurity:\n  - fabrikamApiKey: []\n\npaths:\n  /orders:\n    get:\n      operationId: listReadyOrders\n      tags: [orders]\n      summary: List orders ready for Fabrikam to fulfil\n      description: |\n        Returns orders that are released for shipping and not yet acknowledged by Fabrikam,\n        oldest order date first. Line quantities are the quantities still to ship.\n      parameters:\n        - name: status\n          in: query\n          required: true\n          description: Only `ready` is supported in v1.\n          schema:\n            type: string\n            enum: [ready]\n        - name: limit\n          in: query\n          required: false\n          schema:\n            type: integer\n            minimum: 1\n            maximum: 100\n            default: 50\n        - name: cursor\n          in: query\n          required: false\n          description: Opaque cursor from a previous page's `nextCursor`.\n          schema:\n            type: string\n            maxLength: 512\n      responses:\n        \"200\":\n          description: A page of ready orders.\n          content:\n            application/json:\n              schema:\n                $ref: \"#/components/schemas/OrderPage\"\n              examples:\n                onePage:\n                  $ref: \"#/components/examples/OrderPageExample\"\n        \"400\":\n          $ref: \"#/components/responses/BadRequest\"\n        \"401\":\n          $ref: \"#/components/responses/Unauthorized\"\n\n  /orders/{orderNumber}/acknowledgement:\n    post:\n      operationId: acknowledgeOrder\n      tags: [orders]\n      summary: Record Fabrikam's order ID against the client's order\n      description: |\n        Called once Fabrikam has accepted the order into its WMS. Store `fabrikamOrderId` on\n        the order so both sides can reference it, and stop returning the order from\n        `GET /orders?status=ready`.\n\n        Acknowledging again with the **same** `fabrikamOrderId` is a no-op that returns 200.\n        Acknowledging with a **different** `fabrikamOrderId` must be rejected with 409.\n      parameters:\n        - $ref: \"#/components/parameters/OrderNumber\"\n        - $ref: \"#/components/parameters/IdempotencyKey\"\n      requestBody:\n        required: true\n        content:\n          application/json:\n            schema:\n              $ref: \"#/components/schemas/Acknowledgement\"\n            examples:\n              ack:\n                value:\n                  fabrikamOrderId: FAB-2026-004211\n                  warehouseCode: ATL1\n                  receivedAt: \"2026-12-14T15:04:05Z\"\n      responses:\n        \"200\":\n          description: Acknowledged (or already acknowledged with the same ID).\n          content:\n            application/json:\n              schema:\n                $ref: \"#/components/schemas/AcknowledgementResult\"\n        \"401\":\n          $ref: \"#/components/responses/Unauthorized\"\n        \"404\":\n          $ref: \"#/components/responses/NotFound\"\n        \"409\":\n          $ref: \"#/components/responses/Conflict\"\n        \"422\":\n          $ref: \"#/components/responses/ValidationError\"\n\n  /orders/{orderNumber}/shipments:\n    post:\n      operationId: confirmShipment\n      tags: [shipments]\n      summary: Confirm that some or all of an order has shipped\n      description: |\n        Record the shipment against the order: the quantities shipped per line, the carrier,\n        and one tracking number per package. The order must have been acknowledged first.\n\n        Reject with 409 if a line's `quantityShipped` exceeds the quantity still to ship, or\n        if the shipment is partial and the order doesn't allow partial shipments.\n      parameters:\n        - $ref: \"#/components/parameters/OrderNumber\"\n        - $ref: \"#/components/parameters/IdempotencyKey\"\n      requestBody:\n        required: true\n        content:\n          application/json:\n            schema:\n              $ref: \"#/components/schemas/ShipmentConfirmation\"\n            examples:\n              fullShipment:\n                value:\n                  fabrikamShipmentId: FSH-2026-118204\n                  shippedAt: \"2026-12-15T21:30:00Z\"\n                  carrier:\n                    code: UPS\n                    service: Ground\n                  packages:\n                    - trackingNumber: 1ZFAB0000000000001\n                      weightLb: 12.5\n                  lines:\n                    - lineNumber: 10000\n                      sku: \"1896-S\"\n                      quantityShipped: 2\n      responses:\n        \"201\":\n          description: Shipment recorded.\n          content:\n            application/json:\n              schema:\n                $ref: \"#/components/schemas/ShipmentResult\"\n        \"401\":\n          $ref: \"#/components/responses/Unauthorized\"\n        \"404\":\n          $ref: \"#/components/responses/NotFound\"\n        \"409\":\n          $ref: \"#/components/responses/Conflict\"\n        \"422\":\n          $ref: \"#/components/responses/ValidationError\"\n\ncomponents:\n  securitySchemes:\n    fabrikamApiKey:\n      type: apiKey\n      in: header\n      name: X-Fabrikam-Api-Key\n      description: Issued by the client to Fabrikam. Two keys may be active during rotation.\n\n  parameters:\n    OrderNumber:\n      name: orderNumber\n      in: path\n      required: true\n      description: The client's order number, exactly as returned by `GET /orders`.\n      schema:\n        type: string\n        pattern: \"^[A-Z0-9-]{1,20}$\"\n    IdempotencyKey:\n      name: Idempotency-Key\n      in: header\n      required: true\n      description: Unique per logical request. Retries reuse it.\n      schema:\n        type: string\n        format: uuid\n\n  schemas:\n    OrderPage:\n      type: object\n      required: [orders, nextCursor]\n      properties:\n        orders:\n          type: array\n          items:\n            $ref: \"#/components/schemas/Order\"\n        nextCursor:\n          description: Pass as `cursor` to get the next page; null on the last page.\n          type: [string, \"null\"]\n\n    Order:\n      type: object\n      required: [orderNumber, orderDate, serviceLevel, allowPartialShipment, customer, shipTo, lines]\n      properties:\n        orderNumber:\n          type: string\n          description: The client's order number.\n        orderDate:\n          type: string\n          format: date\n        requestedDeliveryDate:\n          description: When the customer wants the order delivered, if known.\n          type: [string, \"null\"]\n          format: date\n        serviceLevel:\n          type: string\n          enum: [STANDARD, EXPEDITED, OVERNIGHT]\n          default: STANDARD\n        allowPartialShipment:\n          type: boolean\n          description: Whether Fabrikam may ship the order in more than one shipment.\n        customer:\n          $ref: \"#/components/schemas/Customer\"\n        shipTo:\n          $ref: \"#/components/schemas/Address\"\n        contact:\n          $ref: \"#/components/schemas/Contact\"\n        lines:\n          type: array\n          minItems: 1\n          items:\n            $ref: \"#/components/schemas/OrderLine\"\n\n    Customer:\n      type: object\n      required: [number, name]\n      properties:\n        number:\n          type: string\n        name:\n          type: string\n\n    Address:\n      type: object\n      required: [name, addressLine1, city, postalCode, country]\n      properties:\n        name:\n          type: string\n          maxLength: 100\n        addressLine1:\n          type: string\n          maxLength: 100\n        addressLine2:\n          type: [string, \"null\"]\n          maxLength: 50\n        city:\n          type: string\n          maxLength: 30\n        state:\n          type: [string, \"null\"]\n          description: State or province code, e.g. `GA`.\n          maxLength: 30\n        postalCode:\n          type: string\n          maxLength: 20\n        country:\n          type: string\n          description: ISO 3166-1 alpha-2 country code.\n          pattern: \"^[A-Z]{2}$\"\n\n    Contact:\n      type: object\n      properties:\n        name:\n          type: [string, \"null\"]\n        phone:\n          type: [string, \"null\"]\n        email:\n          type: [string, \"null\"]\n          format: email\n\n    OrderLine:\n      type: object\n      required: [lineNumber, sku, quantity, unitOfMeasure]\n      properties:\n        lineNumber:\n          type: integer\n          description: The client's line number. Shipments refer to lines by this number.\n        sku:\n          type: string\n          maxLength: 20\n        description:\n          type: [string, \"null\"]\n        quantity:\n          type: number\n          exclusiveMinimum: 0\n          description: Quantity still to ship, in `unitOfMeasure`.\n        unitOfMeasure:\n          type: string\n          maxLength: 10\n\n    Acknowledgement:\n      type: object\n      required: [fabrikamOrderId, receivedAt]\n      properties:\n        fabrikamOrderId:\n          type: string\n          pattern: \"^FAB-[0-9]{4}-[0-9]{6}$\"\n        warehouseCode:\n          type: string\n          description: The Fabrikam warehouse that will fulfil the order, e.g. `ATL1`.\n          maxLength: 10\n        receivedAt:\n          type: string\n          format: date-time\n\n    AcknowledgementResult:\n      type: object\n      required: [orderNumber, fabrikamOrderId, status]\n      properties:\n        orderNumber:\n          type: string\n        fabrikamOrderId:\n          type: string\n        status:\n          type: string\n          enum: [acknowledged]\n\n    ShipmentConfirmation:\n      type: object\n      required: [fabrikamShipmentId, shippedAt, carrier, packages, lines]\n      properties:\n        fabrikamShipmentId:\n          type: string\n          pattern: \"^FSH-[0-9]{4}-[0-9]{6}$\"\n        shippedAt:\n          type: string\n          format: date-time\n        carrier:\n          type: object\n          required: [code]\n          properties:\n            code:\n              type: string\n              enum: [UPS, FEDEX, USPS, DHL, LTL]\n            service:\n              type: [string, \"null\"]\n              description: The carrier's service name, e.g. `Ground` or `2Day`.\n        packages:\n          type: array\n          minItems: 1\n          items:\n            type: object\n            required: [trackingNumber]\n            properties:\n              trackingNumber:\n                type: string\n                maxLength: 50\n              weightLb:\n                type: [number, \"null\"]\n                exclusiveMinimum: 0\n        lines:\n          type: array\n          minItems: 1\n          items:\n            type: object\n            required: [lineNumber, sku, quantityShipped]\n            properties:\n              lineNumber:\n                type: integer\n              sku:\n                type: string\n              quantityShipped:\n                type: number\n                exclusiveMinimum: 0\n\n    ShipmentResult:\n      type: object\n      required: [orderNumber, shipmentNumber, fullyShipped]\n      properties:\n        orderNumber:\n          type: string\n        shipmentNumber:\n          type: string\n          description: The client's own shipment document number.\n        fullyShipped:\n          type: boolean\n          description: True when nothing is left to ship on the order.\n\n    Problem:\n      type: object\n      description: RFC 9457 problem details.\n      required: [type, title, status]\n      properties:\n        type:\n          type: string\n        title:\n          type: string\n        status:\n          type: integer\n        detail:\n          type: string\n        instance:\n          type: string\n\n  responses:\n    BadRequest:\n      description: The request is malformed (for example an unsupported `status`).\n      content:\n        application/problem+json:\n          schema:\n            $ref: \"#/components/schemas/Problem\"\n    Unauthorized:\n      description: Missing or invalid `X-Fabrikam-Api-Key`.\n      content:\n        application/problem+json:\n          schema:\n            $ref: \"#/components/schemas/Problem\"\n    NotFound:\n      description: No order with this number.\n      content:\n        application/problem+json:\n          schema:\n            $ref: \"#/components/schemas/Problem\"\n    Conflict:\n      description: The request conflicts with the order's state (see the operation's description).\n      content:\n        application/problem+json:\n          schema:\n            $ref: \"#/components/schemas/Problem\"\n    ValidationError:\n      description: The body failed validation.\n      content:\n        application/problem+json:\n          schema:\n            $ref: \"#/components/schemas/Problem\"\n\n  examples:\n    OrderPageExample:\n      value:\n        orders:\n          - orderNumber: S-ORD101001\n            orderDate: \"2026-01-31\"\n            requestedDeliveryDate: \"2026-03-30\"\n            serviceLevel: STANDARD\n            allowPartialShipment: true\n            customer:\n              number: \"10000\"\n              name: Adatum Corporation\n            shipTo:\n              name: Adatum Corporation\n              addressLine1: 100 Example Avenue\n              addressLine2: null\n              city: Atlanta\n              state: GA\n              postalCode: \"31772\"\n              country: US\n            contact:\n              name: Receiving desk\n              phone: null\n              email: receiving@adatum.example\n            lines:\n              - lineNumber: 10000\n                sku: \"1896-S\"\n                description: ATHENS Desk\n                quantity: 2\n                unitOfMeasure: PCS\n        nextCursor: null\n\nx-fabrikam-certification:\n  description: Scenarios Fabrikam runs against the client's test endpoint before go-live.\n  scenarios:\n    - id: CERT-01\n      name: Pull ready orders\n      expect: 200 with at least one order; every line has a sku and a quantity above 0.\n    - id: CERT-02\n      name: Acknowledge an order\n      expect: 200; the order no longer appears in GET /orders?status=ready.\n    - id: CERT-03\n      name: Replay an acknowledgement with the same Idempotency-Key\n      expect: The identical response; the order is acknowledged once.\n    - id: CERT-04\n      name: Acknowledge an order with a different fabrikamOrderId\n      expect: 409 problem+json; the stored ID is unchanged.\n    - id: CERT-05\n      name: Partial shipment, then the rest\n      expect: 201 twice; the second response has fullyShipped true.\n    - id: CERT-06\n      name: Wrong API key\n      expect: 401 problem+json on every operation.\n",
+ "contract": {
+  "title": "Fabrikam Connect - Client Order API",
+  "version": "1.4.0",
+  "direction": "inbound",
+  "auth": "The client issues API keys to Fabrikam, which sends X-Fabrikam-Api-Key on every call. Support two active keys at once for uninterrupted rotation. Fabrikam rotates keys every 90 days. Missing or invalid keys return 401.",
+  "operations": [
+   {
+    "operation_id": "listReadyOrders",
+    "method": "GET",
+    "path": "/orders",
+    "purpose": "List orders ready for Fabrikam to fulfil.",
+    "request_fields": [
+     {
+      "name": "header X-Fabrikam-Api-Key",
+      "type": "string",
+      "required": true,
+      "notes": "Required; client-issued API key."
+     },
+     {
+      "name": "status",
+      "type": "string",
+      "required": true,
+      "notes": "Required query parameter; only ready is supported."
+     },
+     {
+      "name": "limit",
+      "type": "integer",
+      "required": false,
+      "notes": "Optional query parameter; 1\u2013100 inclusive; defaults to 50."
+     },
+     {
+      "name": "cursor",
+      "type": "string",
+      "required": false,
+      "notes": "Optional query parameter; opaque nextCursor from a previous page; max length 512."
+     }
+    ],
+    "response_fields": [
+     {
+      "name": "orders",
+      "type": "array",
+      "required": true,
+      "notes": "Required; items are order objects."
+     },
+     {
+      "name": "orders[].orderNumber",
+      "type": "string",
+      "required": true,
+      "notes": "Required; client order number used verbatim in subsequent calls."
+     },
+     {
+      "name": "orders[].orderDate",
+      "type": "string (date)",
+      "required": true,
+      "notes": "Required; YYYY-MM-DD."
+     },
+     {
+      "name": "orders[].requestedDeliveryDate",
+      "type": "string (date) or null",
+      "required": false,
+      "notes": "Optional; customer's requested delivery date, if known."
+     },
+     {
+      "name": "orders[].serviceLevel",
+      "type": "string",
+      "required": true,
+      "notes": "Required; STANDARD, EXPEDITED, or OVERNIGHT; send STANDARD if the client has no equivalent."
+     },
+     {
+      "name": "orders[].allowPartialShipment",
+      "type": "boolean",
+      "required": true,
+      "notes": "Required; whether Fabrikam may ship the order in more than one shipment."
+     },
+     {
+      "name": "orders[].customer",
+      "type": "object",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].customer.number",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].customer.name",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].shipTo",
+      "type": "object",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "orders[].shipTo.name",
+      "type": "string",
+      "required": true,
+      "notes": "Required; max length 100."
+     },
+     {
+      "name": "orders[].shipTo.addressLine1",
+      "type": "string",
+      "required": true,
+      "notes": "Required; max length 100."
+     },
+     {
+      "name": "orders[].shipTo.addressLine2",
+      "type": "string or null",
+      "required": false,
+      "notes": "Optional; max length 50."
+     },
+     {
+      "name": "orders[].shipTo.city",
+      "type": "string",
+      "required": true,
+      "notes": "Required; max length 30."
+     },
+     {
+      "name": "orders[].shipTo.state",
+      "type": "string or null",
+      "required": false,
+      "notes": "Optional; state or province code; max length 30."
+     },
+     {
+      "name": "orders[].shipTo.postalCode",
+      "type": "string",
+      "required": true,
+      "notes": "Required; max length 20."
+     },
+     {
+      "name": "orders[].shipTo.country",
+      "type": "string",
+      "required": true,
+      "notes": "Required; ISO 3166-1 alpha-2; pattern ^[A-Z]{2}$."
+     },
+     {
+      "name": "orders[].contact",
+      "type": "object",
+      "required": false,
+      "notes": "Optional; not nullable."
+     },
+     {
+      "name": "orders[].contact.name",
+      "type": "string or null",
+      "required": false,
+      "notes": "Optional."
+     },
+     {
+      "name": "orders[].contact.phone",
+      "type": "string or null",
+      "required": false,
+      "notes": "Optional."
+     },
+     {
+      "name": "orders[].contact.email",
+      "type": "string (email) or null",
+      "required": false,
+      "notes": "Optional."
+     },
+     {
+      "name": "orders[].lines",
+      "type": "array",
+      "required": true,
+      "notes": "Required; at least one line object."
+     },
+     {
+      "name": "orders[].lines[].lineNumber",
+      "type": "integer",
+      "required": true,
+      "notes": "Required; client line number referenced by shipments."
+     },
+     {
+      "name": "orders[].lines[].sku",
+      "type": "string",
+      "required": true,
+      "notes": "Required; max length 20."
+     },
+     {
+      "name": "orders[].lines[].description",
+      "type": "string or null",
+      "required": false,
+      "notes": "Optional."
+     },
+     {
+      "name": "orders[].lines[].quantity",
+      "type": "number",
+      "required": true,
+      "notes": "Required; strictly greater than zero; quantity still to ship in unitOfMeasure."
+     },
+     {
+      "name": "orders[].lines[].unitOfMeasure",
+      "type": "string",
+      "required": true,
+      "notes": "Required; max length 10."
+     },
+     {
+      "name": "nextCursor",
+      "type": "string or null",
+      "required": true,
+      "notes": "Required; pass as cursor for the next page; null on the last page."
+     }
+    ],
+    "success_status": 200,
+    "error_statuses": [
+     400,
+     401
+    ],
+    "rules": [
+     "Fabrikam polls every 5 minutes and imports orders it has not seen before.",
+     "Return only orders released for shipping and not yet acknowledged by Fabrikam, oldest order date first.",
+     "Return remaining quantities to ship, not original ordered quantities.",
+     "Paginate using limit and the opaque cursor; return nextCursor as null on the last page.",
+     "Return 400 for a malformed request, including unsupported status values."
+    ]
+   },
+   {
+    "operation_id": "acknowledgeOrder",
+    "method": "POST",
+    "path": "/orders/{orderNumber}/acknowledgement",
+    "purpose": "Record Fabrikam's order ID once the warehouse has accepted the client's order.",
+    "request_fields": [
+     {
+      "name": "header X-Fabrikam-Api-Key",
+      "type": "string",
+      "required": true,
+      "notes": "Required; client-issued API key."
+     },
+     {
+      "name": "header Idempotency-Key",
+      "type": "string (uuid)",
+      "required": true,
+      "notes": "Required; unique per logical request and reused on retries."
+     },
+     {
+      "name": "orderNumber",
+      "type": "string",
+      "required": true,
+      "notes": "Required path parameter; use the value returned by GET /orders verbatim; pattern ^[A-Z0-9-]{1,20}$."
+     },
+     {
+      "name": "fabrikamOrderId",
+      "type": "string",
+      "required": true,
+      "notes": "Required; pattern ^FAB-[0-9]{4}-[0-9]{6}$."
+     },
+     {
+      "name": "warehouseCode",
+      "type": "string",
+      "required": false,
+      "notes": "Optional; fulfilling warehouse code; max length 10."
+     },
+     {
+      "name": "receivedAt",
+      "type": "string (date-time)",
+      "required": true,
+      "notes": "Required; RFC 3339 in UTC."
+     }
+    ],
+    "response_fields": [
+     {
+      "name": "orderNumber",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "fabrikamOrderId",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "status",
+      "type": "string",
+      "required": true,
+      "notes": "Required; acknowledged."
+     }
+    ],
+    "success_status": 200,
+    "error_statuses": [
+     401,
+     404,
+     409,
+     422
+    ],
+    "rules": [
+     "Require an application/json request body.",
+     "Store fabrikamOrderId on the order and stop returning the order from GET /orders?status=ready.",
+     "A subsequent acknowledgement with the same fabrikamOrderId is a no-op and returns 200; a different fabrikamOrderId returns 409 without changing the stored ID.",
+     "Replaying the same Idempotency-Key returns the original response without repeating side effects.",
+     "Return 404 for an unknown order and 422 when the request body fails validation."
+    ]
+   },
+   {
+    "operation_id": "confirmShipment",
+    "method": "POST",
+    "path": "/orders/{orderNumber}/shipments",
+    "purpose": "Confirm that some or all of a Fabrikam order has shipped.",
+    "request_fields": [
+     {
+      "name": "header X-Fabrikam-Api-Key",
+      "type": "string",
+      "required": true,
+      "notes": "Required; client-issued API key."
+     },
+     {
+      "name": "header Idempotency-Key",
+      "type": "string (uuid)",
+      "required": true,
+      "notes": "Required; unique per logical request and reused on retries."
+     },
+     {
+      "name": "orderNumber",
+      "type": "string",
+      "required": true,
+      "notes": "Required path parameter; use the value returned by GET /orders verbatim; pattern ^[A-Z0-9-]{1,20}$."
+     },
+     {
+      "name": "fabrikamShipmentId",
+      "type": "string",
+      "required": true,
+      "notes": "Required; pattern ^FSH-[0-9]{4}-[0-9]{6}$."
+     },
+     {
+      "name": "shippedAt",
+      "type": "string (date-time)",
+      "required": true,
+      "notes": "Required; RFC 3339 in UTC."
+     },
+     {
+      "name": "carrier",
+      "type": "object",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "carrier.code",
+      "type": "string",
+      "required": true,
+      "notes": "Required; UPS, FEDEX, USPS, DHL, or LTL."
+     },
+     {
+      "name": "carrier.service",
+      "type": "string or null",
+      "required": false,
+      "notes": "Optional; carrier service name."
+     },
+     {
+      "name": "packages",
+      "type": "array",
+      "required": true,
+      "notes": "Required; at least one package object."
+     },
+     {
+      "name": "packages[].trackingNumber",
+      "type": "string",
+      "required": true,
+      "notes": "Required; one tracking number per package; max length 50."
+     },
+     {
+      "name": "packages[].weightLb",
+      "type": "number or null",
+      "required": false,
+      "notes": "Optional; strictly greater than zero when numeric."
+     },
+     {
+      "name": "lines",
+      "type": "array",
+      "required": true,
+      "notes": "Required; at least one shipped line object."
+     },
+     {
+      "name": "lines[].lineNumber",
+      "type": "integer",
+      "required": true,
+      "notes": "Required; references the client's order line."
+     },
+     {
+      "name": "lines[].sku",
+      "type": "string",
+      "required": true,
+      "notes": "Required; no max length specified for shipment confirmations."
+     },
+     {
+      "name": "lines[].quantityShipped",
+      "type": "number",
+      "required": true,
+      "notes": "Required; strictly greater than zero; decimal in the order line's unit of measure."
+     }
+    ],
+    "response_fields": [
+     {
+      "name": "orderNumber",
+      "type": "string",
+      "required": true,
+      "notes": "Required."
+     },
+     {
+      "name": "shipmentNumber",
+      "type": "string",
+      "required": true,
+      "notes": "Required; client's own shipment document number."
+     },
+     {
+      "name": "fullyShipped",
+      "type": "boolean",
+      "required": true,
+      "notes": "Required; true when nothing remains to ship on the order."
+     }
+    ],
+    "success_status": 201,
+    "error_statuses": [
+     401,
+     404,
+     409,
+     422
+    ],
+    "rules": [
+     "Require an application/json request body and a previously acknowledged order.",
+     "Record quantities shipped per line, the carrier, and one tracking number per package.",
+     "Return 409 if any line's quantityShipped exceeds the remaining quantity or if the shipment is partial and allowPartialShipment is false.",
+     "Accept multiple shipments when allowPartialShipment is true, subject to remaining quantities; set fullyShipped to true only when nothing remains to ship.",
+     "Replaying the same Idempotency-Key returns the original response without recording another shipment or repeating other side effects.",
+     "Return 404 for an unknown order and 422 when the request body fails validation."
+    ]
+   }
+  ],
+  "cross_cutting": [
+   "The client hosts the API at https://{clientHost}/fabrikam/v1; Fabrikam's WMS calls it.",
+   "Require X-Fabrikam-Api-Key on every call; accept two active keys during rotation and return 401 for a missing or invalid key.",
+   "Every POST requires a UUID Idempotency-Key unique to the logical request. Fabrikam retries timeouts, connection errors, and 5xx responses up to five times over 30 minutes using the same key. Retain keys for at least 24 hours and return the original response on replay without repeating side effects.",
+   "Respond within 10 seconds; Fabrikam treats slower responses as timeouts.",
+   "Return successful responses as application/json and every 4xx or 5xx response as RFC 9457 application/problem+json. Problem details require type and title as strings and status as an integer; detail and instance are optional strings.",
+   "Use RFC 3339 UTC timestamps, YYYY-MM-DD dates, and decimal quantities in the order line's unit of measure.",
+   "Ignore unrecognized request fields rather than rejecting the call, because Fabrikam may add optional fields in minor versions."
+  ],
+  "certification": [
+   "CERT-01: Pull ready orders - 200 with at least one order; every line has a sku and a quantity above 0.",
+   "CERT-02: Acknowledge an order - 200; the order no longer appears in GET /orders?status=ready.",
+   "CERT-03: Replay an acknowledgement with the same Idempotency-Key - The identical response; the order is acknowledged once.",
+   "CERT-04: Acknowledge an order with a different fabrikamOrderId - 409 problem+json; the stored ID is unchanged.",
+   "CERT-05: Partial shipment, then the rest - 201 twice; the second response has fullyShipped true.",
+   "CERT-06: Wrong API key - 401 problem+json on every operation."
+  ],
+  "ambiguities": [
+   "Which responses must be retained for idempotent replay, especially a transient 5xx when Fabrikam retries with the same key?",
+   "What is the scope of an Idempotency-Key, and what response is expected if a key is reused with a different path or payload?",
+   "How should the client handle a previously recorded fabrikamShipmentId submitted under a different Idempotency-Key?",
+   "What status should a shipment confirmation return for an existing order that has not yet been acknowledged?",
+   "How should shipment confirmations with an unknown lineNumber, a sku that does not match the order line, or duplicate lineNumber entries be handled?",
+   "How should pagination break ties on orderDate, and what consistency is expected if orders enter or leave the ready list between pages?"
+  ]
+ },
+ "erp": {
+  "entities": [
+   {
+    "entity": "salesOrders",
+    "action": "List_SalesOrders_PAG30028",
+    "purpose": "Find released, unacknowledged orders, supply order and ship-to details, and store Fabrikam's order ID.",
+    "fields": [
+     {
+      "name": "id",
+      "type": "string/uuid",
+      "note": "Internal order key for loading child lines, updating the acknowledgement, and invoking shipment posting."
+     },
+     {
+      "name": "number",
+      "type": "string",
+      "note": "Fabrikam orderNumber and lookup key for both POST routes."
+     },
+     {
+      "name": "status",
+      "type": "string ['Draft', 'In Review', 'Open']",
+      "note": "Open is the API value for a released order."
+     },
+     {
+      "name": "externalDocumentNumber",
+      "type": "string",
+      "note": "Blank for orders eligible for the ready list; stores fabrikamOrderId after acknowledgement."
+     },
+     {
+      "name": "orderDate",
+      "type": "string/date",
+      "note": "Maps to orderDate and provides the primary sort for oldest-first results."
+     },
+     {
+      "name": "requestedDeliveryDate",
+      "type": "string/date",
+      "note": "Maps to requestedDeliveryDate; Business Central's blank date 0001-01-01 maps to null."
+     },
+     {
+      "name": "customerNumber",
+      "type": "string",
+      "note": "Maps to customer.number."
+     },
+     {
+      "name": "customerName",
+      "type": "string",
+      "note": "Maps to customer.name."
+     },
+     {
+      "name": "shipToName",
+      "type": "string",
+      "note": "Maps to shipTo.name."
+     },
+     {
+      "name": "shipToAddressLine1",
+      "type": "string",
+      "note": "Maps to shipTo.addressLine1."
+     },
+     {
+      "name": "shipToAddressLine2",
+      "type": "string",
+      "note": "Maps to shipTo.addressLine2."
+     },
+     {
+      "name": "shipToCity",
+      "type": "string",
+      "note": "Maps to shipTo.city."
+     },
+     {
+      "name": "shipToState",
+      "type": "string",
+      "note": "Maps to shipTo.state."
+     },
+     {
+      "name": "shipToPostCode",
+      "type": "string",
+      "note": "Maps to shipTo.postalCode."
+     },
+     {
+      "name": "shipToCountry",
+      "type": "string",
+      "note": "Source for shipTo.country, which must be an ISO 3166-1 alpha-2 code on the wire."
+     },
+     {
+      "name": "shipToContact",
+      "type": "string",
+      "note": "Maps to contact.name when provided."
+     },
+     {
+      "name": "phoneNumber",
+      "type": "string",
+      "note": "Order-level phone available for the optional contact object."
+     },
+     {
+      "name": "email",
+      "type": "string",
+      "note": "Order-level email available for the optional contact object."
+     },
+     {
+      "name": "partialShipping",
+      "type": "boolean",
+      "note": "Maps to allowPartialShipment; selectable but not filterable."
+     }
+    ],
+    "available_fields": [
+     "billToAddressLine1",
+     "billToAddressLine2",
+     "billToCity",
+     "billToCountry",
+     "billToCustomerId",
+     "billToCustomerNumber",
+     "billToName",
+     "billToPostCode",
+     "billToState",
+     "currencyCode",
+     "currencyId",
+     "customerId",
+     "customerName",
+     "customerNumber",
+     "discountAmount",
+     "discountAppliedBeforeTax",
+     "email",
+     "externalDocumentNumber",
+     "fullyShipped",
+     "id",
+     "lastModifiedDateTime",
+     "number",
+     "orderDate",
+     "partialShipping",
+     "paymentTermsId",
+     "phoneNumber",
+     "postingDate",
+     "pricesIncludeTax",
+     "requestedDeliveryDate",
+     "salesperson",
+     "sellToAddressLine1",
+     "sellToAddressLine2",
+     "sellToCity",
+     "sellToCountry",
+     "sellToPostCode",
+     "sellToState",
+     "shipToAddressLine1",
+     "shipToAddressLine2",
+     "shipToCity",
+     "shipToContact",
+     "shipToCountry",
+     "shipToName",
+     "shipToPostCode",
+     "shipToState",
+     "shipmentMethodId",
+     "shortcutDimension1Code",
+     "shortcutDimension2Code",
+     "status",
+     "totalAmountExcludingTax",
+     "totalAmountIncludingTax",
+     "totalTaxAmount"
+    ]
+   },
+   {
+    "entity": "salesOrderLines",
+    "action": "List_SalesOrderLinesOfSalesOrder_PAG30044",
+    "purpose": "Read fulfillment lines under salesOrders({id})/salesOrderLines, validate shipment quantities, and stage quantities for posting.",
+    "fields": [
+     {
+      "name": "id",
+      "type": "string/uuid",
+      "note": "Internal key for updating the line; distinct from the partner-facing line number."
+     },
+     {
+      "name": "sequence",
+      "type": "integer/int32",
+      "note": "Maps to lineNumber in both the ready-order response and shipment confirmation."
+     },
+     {
+      "name": "lineType",
+      "type": "string ['Comment', 'Account', 'Item', 'Resource', 'Fixed Asset', 'Charge', 'Allocation Account']",
+      "note": "Only Item lines are sent to Fabrikam."
+     },
+     {
+      "name": "lineObjectNumber",
+      "type": "string",
+      "note": "Item number used as sku and matched against the shipment confirmation."
+     },
+     {
+      "name": "description",
+      "type": "string",
+      "note": "Maps to the optional line description."
+     },
+     {
+      "name": "unitOfMeasureCode",
+      "type": "string",
+      "note": "Maps to unitOfMeasure; quantities use this line unit."
+     },
+     {
+      "name": "quantity",
+      "type": "number/decimal",
+      "note": "Ordered quantity before subtracting previously shipped units."
+     },
+     {
+      "name": "shippedQuantity",
+      "type": "number/decimal",
+      "note": "Cumulative quantity already shipped; used to calculate the remainder and reconcile an uncertain posting outcome."
+     },
+     {
+      "name": "shipQuantity",
+      "type": "number/decimal",
+      "note": "Quantity to post for this shipment, set to zero on lines not included in it."
+     }
+    ],
+    "available_fields": [
+     "accountId",
+     "amountExcludingTax",
+     "amountIncludingTax",
+     "description",
+     "description2",
+     "discountAmount",
+     "discountAppliedBeforeTax",
+     "discountPercent",
+     "documentId",
+     "id",
+     "invoiceDiscountAllocation",
+     "invoiceQuantity",
+     "invoicedQuantity",
+     "itemId",
+     "itemVariantId",
+     "lineObjectNumber",
+     "lineType",
+     "locationId",
+     "netAmount",
+     "netAmountIncludingTax",
+     "netTaxAmount",
+     "quantity",
+     "sequence",
+     "shipQuantity",
+     "shipmentDate",
+     "shippedQuantity",
+     "taxCode",
+     "taxPercent",
+     "totalTaxAmount",
+     "unitOfMeasureCode",
+     "unitOfMeasureId",
+     "unitPrice"
+    ]
+   },
+   {
+    "entity": "salesShipments",
+    "action": "List_SalesShipments_PAG30062",
+    "purpose": "Read back the posted Business Central shipment and return its document number to Fabrikam.",
+    "fields": [
+     {
+      "name": "orderNumber",
+      "type": "string",
+      "note": "Filters posted shipments to the originating sales order."
+     },
+     {
+      "name": "number",
+      "type": "string",
+      "note": "Maps to shipmentNumber; CRONUS uses descending shipment number to identify the latest posting for an order."
+     }
+    ],
+    "available_fields": [
+     "billToAddressLine1",
+     "billToAddressLine2",
+     "billToCity",
+     "billToCountry",
+     "billToCustomerId",
+     "billToCustomerNumber",
+     "billToName",
+     "billToPostCode",
+     "billToState",
+     "currencyCode",
+     "customerId",
+     "customerName",
+     "customerNumber",
+     "customerPurchaseOrderReference",
+     "dueDate",
+     "email",
+     "externalDocumentNumber",
+     "id",
+     "invoiceDate",
+     "lastModifiedDateTime",
+     "number",
+     "orderNumber",
+     "paymentTermsCode",
+     "phoneNumber",
+     "postingDate",
+     "pricesIncludeTax",
+     "salesperson",
+     "sellToAddressLine1",
+     "sellToAddressLine2",
+     "sellToCity",
+     "sellToCountry",
+     "sellToPostCode",
+     "sellToState",
+     "shipToAddressLine1",
+     "shipToAddressLine2",
+     "shipToCity",
+     "shipToContact",
+     "shipToCountry",
+     "shipToName",
+     "shipToPostCode",
+     "shipToState",
+     "shipmentMethodCode"
+    ]
+   }
+  ],
+  "gaps": [
+   {
+    "need": "Carrier, carrier service, and per-package tracking on shipments",
+    "table_fields": [
+     "Sales Header (36).Shipping Agent Code",
+     "Sales Header (36).Shipping Agent Service Code",
+     "Sales Header (36).Package Tracking No.",
+     "Sales Shipment Header (110).Shipping Agent Code",
+     "Sales Shipment Header (110).Shipping Agent Service Code",
+     "Sales Shipment Header (110).Package Tracking No."
+    ],
+    "evidence": "bc_data_find_tables located tables 36 and 110, and bc_data_get_table_schema confirmed all six fields; bc_actions_describe for List_SalesOrders_PAG30028 and List_SalesShipments_PAG30062 showed no corresponding API properties, despite the shipment action's prose mentioning tracking. The table field is a single tracking value, not a package collection. [cite: bc-api-playbook.md#known-api-gaps]"
+   }
+  ],
+  "observations": [
+   "In CRONUS API v2.0, Open means Released in the UI, while Draft means UI Open; the ready-order filter combines status eq 'Open' with a blank externalDocumentNumber. [cite: bc-api-playbook.md#order-status] [cite: bc-api-playbook.md#ready-orders]",
+   "CRONUS uses the 35-character externalDocumentNumber for the 3PL reference, but legacy orders may contain customer PO numbers there: a match is a no-op and any other nonblank value is a 409 conflict, not an overwrite. [cite: bc-api-playbook.md#external-document-no]",
+   "CRONUS's documented posting flow sets shipQuantity with ETags and calls Microsoft.NAV.shipAndInvoice, which posts both a shipment and an invoice, returns 204, and has no ship-only API equivalent; posting was not executed during this read-only analysis. [cite: bc-api-playbook.md#shipping-an-order]",
+   "Outstanding quantity is quantity minus shippedQuantity on Item lines, not the header's fullyShipped flag; when partialShipping is false, a confirmation must cover every outstanding item line. [cite: bc-api-playbook.md#ready-orders] [cite: bc-api-playbook.md#shipping-an-order]",
+   "CRONUS shipment methods are delivery terms, not service speeds, so the contract's STANDARD default applies in the absence of a separate agreement. [cite: bc-api-playbook.md#shipment-methods]",
+   "Fabrikam's shipment ID is adapter-side business idempotency data, while warehouse code, partner timestamps, and package weight are informational metadata rather than standard Business Central field mappings. [cite: integration-standards.md#partner-data-with-no-business-central-field]"
+  ],
+  "unverified_fields": []
+ },
+ "erp_tool_calls": [
+  {
+   "name": "bc_actions_search",
+   "arguments": "{\"ActionType\":[\"List\"],\"SearchMode\":\"keyword\",\"SearchText\":\"sales, order, shipment\",\"Top\":25}"
+  },
+  {
+   "name": "search_standards",
+   "arguments": "{\"queries\":[\"Business Central playbook released sales order status partial shipping outstanding quantity shipping advice\",\"Business Central playbook externalDocumentNumber partner order reference shipment tracking carrier packages\",\"Business Central API playbook shipAndInvoice ship only posting partial line quantities posted shipment\"]}"
+  },
+  {
+   "name": "bc_actions_describe",
+   "arguments": "{\"ActionName\":\"List_SalesOrders_PAG30028\"}"
+  },
+  {
+   "name": "bc_actions_describe",
+   "arguments": "{\"ActionName\":\"List_SalesOrderLinesOfSalesOrder_PAG30044\"}"
+  },
+  {
+   "name": "bc_actions_describe",
+   "arguments": "{\"ActionName\":\"List_SalesShipments_PAG30062\"}"
+  },
+  {
+   "name": "bc_data_find_tables",
+   "arguments": "{\"searchMode\":\"keyword\",\"searchText\":\"Sales Header, Sales Shipment Header, package tracking\"}"
+  },
+  {
+   "name": "bc_actions_search",
+   "arguments": "{\"ActionType\":[\"List\"],\"SearchMode\":\"keyword\",\"SearchText\":\"tracking, carrier, shipping agent, package\"}"
+  },
+  {
+   "name": "bc_data_get_table_schema",
+   "arguments": "{\"tableId\":36,\"nameContains\":[\"tracking\",\"shipping agent\",\"external document\",\"shipping advice\"]}"
+  },
+  {
+   "name": "bc_data_get_table_schema",
+   "arguments": "{\"tableId\":110,\"nameContains\":[\"tracking\",\"shipping agent\"]}"
+  },
+  {
+   "name": "bc_actions_describe",
+   "arguments": "{\"ActionName\":\"List_ShipmentMethods_PAG30024\"}"
+  },
+  {
+   "name": "search_standards",
+   "arguments": "{\"queries\":[\"bc-api-playbook known API gaps package tracking single field multiple packages drop AL extension\",\"partner onboarding 3PL scope eligible location orders CRONUS Fabrikam carrier tracking\"]}"
+  }
+ ],
+ "plan": {
+  "partner_slug": "fabrikam-logistics",
+  "mappings": [
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "status",
+    "direction": "partner_to_erp",
+    "erp_entity": "salesOrders",
+    "erp_field": "status",
+    "transform": "Only accept ready; translate to an ERP read filter of status eq 'Open' and externalDocumentNumber eq ''. No write."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "limit",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Adapter page size for eligible orders; integer 1\u2013100, default 50. No ERP field."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "cursor",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Optional opaque adapter continuation token from nextCursor, maximum 512 characters. No ERP field."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders",
+    "direction": "erp_to_partner",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Assemble the eligible order page; emit an empty array when there are no results."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].orderNumber",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "number",
+    "transform": "Emit verbatim; validate it can be used in both POST paths without rewriting it."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].orderDate",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "orderDate",
+    "transform": "Serialize as YYYY-MM-DD; sort oldest first."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].requestedDeliveryDate",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "requestedDeliveryDate",
+    "transform": "Serialize as YYYY-MM-DD; map 0001-01-01 to null."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].serviceLevel",
+    "direction": "erp_to_partner",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Emit the contract default STANDARD; Business Central shipment methods are delivery terms, not service speeds."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].allowPartialShipment",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "partialShipping",
+    "transform": "Copy the boolean; select it but do not filter on it."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].customer",
+    "direction": "erp_to_partner",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Assemble a required object from the two mapped customer fields."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].customer.number",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "customerNumber",
+    "transform": ""
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].customer.name",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "customerName",
+    "transform": ""
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].shipTo",
+    "direction": "erp_to_partner",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Assemble a required object from the mapped ship-to fields."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].shipTo.name",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToName",
+    "transform": "Validate maximum length 100."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].shipTo.addressLine1",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToAddressLine1",
+    "transform": "Validate maximum length 100."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].shipTo.addressLine2",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToAddressLine2",
+    "transform": "Map blank to null or omit; validate maximum length 50."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].shipTo.city",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToCity",
+    "transform": "Validate maximum length 30."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].shipTo.state",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToState",
+    "transform": "Output the state/province code; map blank to null or omit; validate maximum length 30."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].shipTo.postalCode",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToPostCode",
+    "transform": "Validate maximum length 20."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].shipTo.country",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToCountry",
+    "transform": "Normalize to a valid uppercase ISO 3166-1 alpha-2 code; do not guess an unmappable value."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].contact",
+    "direction": "erp_to_partner",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Assemble from available contact fields; omit if none are usable, never emit a null object."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].contact.name",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "shipToContact",
+    "transform": "Omit or emit null when blank."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].contact.phone",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "phoneNumber",
+    "transform": "Omit or emit null when blank."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].contact.email",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "email",
+    "transform": "Emit only a valid email; otherwise omit or emit null."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].lines",
+    "direction": "erp_to_partner",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Assemble child lines under the order's id; include only Item lines with positive remainder and omit orders with no such line."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].lines[].lineNumber",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "sequence",
+    "transform": "Emit as an integer, not the internal line id."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].lines[].sku",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "lineObjectNumber",
+    "transform": "Validate maximum length 20; do not truncate an identifier."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].lines[].description",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "description",
+    "transform": "Omit or emit null when blank."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].lines[].quantity",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "quantity",
+    "transform": "Compute quantity minus shippedQuantity as a decimal in the line's unit of measure; include only positive remainders."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "orders[].lines[].unitOfMeasure",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "unitOfMeasureCode",
+    "transform": "Validate maximum length 10; do not convert the quantity to a base unit."
+   },
+   {
+    "operation_id": "listReadyOrders",
+    "partner_field": "nextCursor",
+    "direction": "erp_to_partner",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Emit an opaque adapter continuation of at most 512 characters when another eligible page exists, otherwise null."
+   },
+   {
+    "operation_id": "acknowledgeOrder",
+    "partner_field": "orderNumber",
+    "direction": "partner_to_erp",
+    "erp_entity": "salesOrders",
+    "erp_field": "number",
+    "transform": "Validate the path pattern and resolve the exact order number to the internal id; no write to number."
+   },
+   {
+    "operation_id": "acknowledgeOrder",
+    "partner_field": "fabrikamOrderId",
+    "direction": "partner_to_erp",
+    "erp_entity": "salesOrders",
+    "erp_field": "externalDocumentNumber",
+    "transform": "Validate the Fabrikam pattern and ERP 35-character capacity; PATCH only when blank, no-op on a match, and never overwrite another nonblank value."
+   },
+   {
+    "operation_id": "acknowledgeOrder",
+    "partner_field": "warehouseCode",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Validate optional maximum length 10; informational only, not an ERP write."
+   },
+   {
+    "operation_id": "acknowledgeOrder",
+    "partner_field": "receivedAt",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Validate required RFC 3339 UTC timestamp; informational only, not an ERP write."
+   },
+   {
+    "operation_id": "acknowledgeOrder",
+    "partner_field": "orderNumber",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "number",
+    "transform": "Return the matched order number verbatim."
+   },
+   {
+    "operation_id": "acknowledgeOrder",
+    "partner_field": "fabrikamOrderId",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "externalDocumentNumber",
+    "transform": "Return the reference stored or matched by the acknowledgement."
+   },
+   {
+    "operation_id": "acknowledgeOrder",
+    "partner_field": "status",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrders",
+    "erp_field": "externalDocumentNumber",
+    "transform": "Derive the constant acknowledged after the validated Fabrikam reference is stored or matched; not the ERP order status."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "orderNumber",
+    "direction": "partner_to_erp",
+    "erp_entity": "salesOrders",
+    "erp_field": "number",
+    "transform": "Validate the path pattern and resolve the exact order number to the internal id and the prior acknowledgement; no write to number."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "fabrikamShipmentId",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Validate the FSH pattern and persist as an adapter business-idempotency identifier linked to the posted result, not as the ERP shipment number."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "shippedAt",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Validate required RFC 3339 UTC timestamp; informational only, not the ERP posting date."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "carrier",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Validate the required object; persist its mapped contract data according to the approved carrier and tracking decision."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "carrier.code",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Validate UPS, FEDEX, USPS, DHL or LTL; standard API has no destination for the shipping agent code."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "carrier.service",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Validate the optional nullable string; standard API has no destination for the shipping agent service."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "packages",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Validate at least one package and preserve package boundaries; standard API has no package collection."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "packages[].trackingNumber",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Validate one required tracking number per package, maximum length 50; no standard API destination."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "packages[].weightLb",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Validate the optional nullable decimal, strictly positive when present; informational only, not an ERP write."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "lines",
+    "direction": "partner_to_erp",
+    "erp_entity": null,
+    "erp_field": null,
+    "transform": "Validate at least one shipped line; resolve and validate the entries against the child order lines before any write."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "lines[].lineNumber",
+    "direction": "partner_to_erp",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "sequence",
+    "transform": "Find the Item line within this order by sequence, then use its internal id for PATCH; do not write sequence."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "lines[].sku",
+    "direction": "partner_to_erp",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "lineObjectNumber",
+    "transform": "Match the resolved line's SKU exactly; do not write it or apply the GET-only 20-character maximum to the request."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "lines[].quantityShipped",
+    "direction": "partner_to_erp",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "shipQuantity",
+    "transform": "Validate positive decimal in line UOM, bounded by quantity minus shippedQuantity; stage it on the matched line, zero nonincluded lines, then invoke Microsoft.NAV.shipAndInvoice."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "orderNumber",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesShipments",
+    "erp_field": "orderNumber",
+    "transform": "Verify the posted shipment belongs to the requested order and return its originating order number verbatim."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "shipmentNumber",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesShipments",
+    "erp_field": "number",
+    "transform": "Return the document number from the verified posting; read back by orderNumber and number descending, not postingDate."
+   },
+   {
+    "operation_id": "confirmShipment",
+    "partner_field": "fullyShipped",
+    "direction": "erp_to_partner",
+    "erp_entity": "salesOrderLines",
+    "erp_field": "shippedQuantity",
+    "transform": "True only when every Item line has zero quantity minus shippedQuantity after the confirmed posting; use reconciled line state, not the order header flag."
+   }
+  ],
+  "packages": [
+   {
+    "id": "pkg-1",
+    "operation_ids": [
+     "listReadyOrders"
+    ],
+    "summary": "Build the ready-orders endpoint and configure the shared adapter template for Fabrikam.",
+    "notes": [
+     "Own template setup under partners/fabrikam-logistics, the unmodified partner OpenAPI, the /fabrikam/v1 router, settings, manifest, README, shared test fixtures and CI; add operation-specific route, ERP and test modules without forking shared template plumbing.",
+     "Own shared authentication and errors: authenticate before validation; check X-Fabrikam-Api-Key using constant-time comparison against up to two active keys, support the 90-day rotation, and return a generic 401 on failure; load secrets from Key Vault through managed identity.",
+     "Serve HTTPS only through the gateway with TLS 1.2+ and partner rate limits; use Pydantic v2 with exact wire aliases and ignore unknown request fields; validate path and input before building OData filters, escape filter values, and enforce the 256 KB body cap.",
+     "Emit JSON successes and RFC 9457 application/problem+json for every 4xx/5xx, with string type/title and integer status; keep ERP errors and personal data out of response details and logs.",
+     "Own shared structured request logs with route, status, latency, partner and correlation ID; accept or generate X-Correlation-Id, pass it as request-id to ERP and record the ERP response request-id on errors without secrets or personal data.",
+     "Configure the shared async bc_client.py as the only ERP HTTP caller: standard API v2.0, environment-supplied company settings, dedicated Entra client credentials and least-privilege CRONUS 3PL ADAPTER permissions; keep ERP names in the ERP/client layer.",
+     "Keep total work below 10 seconds; on safe ERP calls retry 429/502/503/504 and connection errors only, up to four attempts with full jitter starting at 0.5 seconds and Retry-After within the remaining budget; return 503 on exhaustion, and never apply blind retries to an uncertain post.",
+     "GET /orders requires status=ready, defaults limit to 50 and returns 400 for malformed inputs or invalid cursors; query released API Open orders with blank externalDocumentNumber, order by oldest orderDate, and do not expose raw ERP continuation URLs.",
+     "Use a deterministic tie-breaker such as order number pending the pagination decision; consume ERP pages and child-line pages as needed so filtering empty orders does not underfill a page or falsely signal the last page.",
+     "Only export positive remaining Item quantities in line UOM; omit orders with no eligible lines, do not filter on partialShipping or use the header fullyShipped flag, and record the STANDARD default in integration.yaml.",
+     "Validate outgoing contract fields without truncating identifiers or addresses or fabricating required values; surface invalid required source data as an operational data-quality issue without logging personal data.",
+     "Cover CERT-01 and the GET portion of CERT-06 with an injected call-recording FakeBusinessCentral; test invalid query and cursor, page boundaries and equal dates, release/ack filters, remaining lines, default service, blank dates, optional contact and ERP unavailability.",
+     "Set up offline pytest, Schemathesis against the shipped contract and fake ERP, at least 85% app line coverage, and gitleaks; use fictional fixtures and assert authentication failures never call ERP."
+    ],
+    "standards": [
+     "integration-standards.md#project-layout",
+     "integration-standards.md#configuration",
+     "integration-standards.md#logging",
+     "integration-standards.md#retries-and-backoff",
+     "security-checklist.md#partner-authentication",
+     "bc-api-playbook.md#order-status",
+     "bc-api-playbook.md#ready-orders",
+     "testing-standards.md#ci-pipeline"
+    ]
+   },
+   {
+    "id": "pkg-2",
+    "operation_ids": [
+     "acknowledgeOrder"
+    ],
+    "summary": "Build acknowledgement lookup and compare-and-set storage, and wire the shared POST idempotency and per-order locking primitives.",
+    "notes": [
+     "Require application/json, a valid order path, the Fabrikam ID pattern, optional warehouseCode length and UTC receivedAt; use 400 for malformed requests or missing/invalid UUID Idempotency-Key, 422 for invalid bodies and 404 for unknown orders.",
+     "Own the template IdempotencyStore for both POSTs: in-memory for tests and durable Azure Table Storage in production; atomically claim keys, store a body hash and the replayable status, content type and body for at least 24 hours, and prevent concurrent owners across replicas.",
+     "Same key and same request returns the original retained response without an ERP call; same key with a different body returns 422; bind the key to the request target and resolve cross-target behavior and transient response retention before finalizing the shared store.",
+     "Wire the shared per-order lock so acknowledgement and shipment mutations for the same company and order cannot race across replicas; keep different orders independent.",
+     "Resolve the verbatim order number, PATCH externalDocumentNumber only if blank with If-Match from @odata.etag, and on 412 re-read and retry once only if the field is still blank; a same-ID match returns 200 without a write and any other nonblank value, including a legacy PO, returns 409 unchanged.",
+     "Return 200 with the stored ID and acknowledged status; a successful acknowledgement immediately excludes the order from GET; preserve enough durable acknowledgement evidence to distinguish Fabrikam acknowledgement from an unrelated preexisting ERP reference.",
+     "Validate warehouseCode and receivedAt, include them in safe structured request metadata, and list them as informational in integration.yaml; do not repurpose ERP fields.",
+     "Cover CERT-02 through CERT-04 and the acknowledgement portion of CERT-06; also test malformed keys, new-key same-ID no-op, same-key changed body, unknown order, invalid body, concurrent writes, ETag races, legacy PO preservation and ERP unavailability."
+    ],
+    "standards": [
+     "bc-api-playbook.md#external-document-no",
+     "integration-standards.md#idempotency",
+     "integration-standards.md#concurrency",
+     "integration-standards.md#error-contract",
+     "integration-standards.md#partner-data-with-no-business-central-field",
+     "security-checklist.md#input-validation",
+     "testing-standards.md#required-tests"
+    ]
+   },
+   {
+    "id": "pkg-3",
+    "operation_ids": [
+     "confirmShipment"
+    ],
+    "summary": "Build idempotent shipment confirmation with controlled ERP posting, reconciliation and posted-document readback.",
+    "notes": [
+     "Reuse shared authentication, JSON validation, UUID idempotency and problem responses; look up the exact order, return 404 if unknown, and treat an existing unacknowledged order as a state conflict (409), not as eligible because it has an arbitrary nonblank reference.",
+     "Durably reserve the Fabrikam shipment ID and link it to its order and original result; a previously completed ID returns its first result even under a different request key and never posts again; recover completed requests before requiring the live order to still exist.",
+     "Validate carrier, packages, tracking, UTC timestamp and positive decimals before mutation; log safe informational metadata and list shippedAt, package weight and the adapter-only shipment ID in integration.yaml, without writing them to unrelated ERP fields.",
+     "Validate line references and SKUs against Item lines in the target order and reject ambiguous or invalid entries before staging; obtain the engineer's decision on line-error wire behavior before certifying the endpoint.",
+     "Under the shared per-order lock, re-read all relevant lines, compute decimal remainders and reject over-shipping or a partial shipment against partialShipping=false with 409 and no writes; when partials are prohibited the confirmation must cover every outstanding Item line.",
+     "Record pre-post quantities and a shipment-number baseline durably; stage requested shipQuantity and zero it on nonincluded lines with current ETags; re-read and revalidate on a 412, retry at most once if still valid, and do not post if staging is incomplete or stale.",
+     "Invoke Microsoft.NAV.shipAndInvoice once for the staged quantities; it returns 204 and posts both shipment and invoice, with no standard ship-only action; hold the per-order lock through readback and prevent other adapter postings while an outcome is unresolved.",
+     "After an uncertain action outcome, reconcile shippedQuantity deltas and posted documents before any further action; do not blindly repost, infer noncommit from a missing order, or claim an unrelated document; retain unresolved state for safe retry and engineer review.",
+     "Read back salesShipments filtered by orderNumber, sorted by number descending with top 1, and verify the document belongs to this attempt; if an outside writer makes attribution ambiguous, reconcile rather than returning the latest number unverified.",
+     "Return 201 with the verified shipment number and fullyShipped computed from post-confirmation Item remainders; preserve the original result for replay even if later shipments change the order or the header is no longer readable.",
+     "Do not write invented carrier or tracking properties, use shipmentMethodCode as carrier, or collapse several tracking numbers into one; shipment implementation is blocked until the carrier and per-package persistence decision is approved.",
+     "Cover CERT-05 and the shipment portion of CERT-06, plus unacknowledged/unknown orders, invalid and duplicate lines, excessive or forbidden partial quantities, decimal quantities, multiple packages, same-key and shipment-ID replays, ETag/lock races and a post that commits before timeout."
+    ],
+    "standards": [
+     "bc-api-playbook.md#shipping-an-order",
+     "bc-api-playbook.md#known-api-gaps",
+     "integration-standards.md#idempotency",
+     "integration-standards.md#concurrency",
+     "integration-standards.md#partner-data-with-no-business-central-field",
+     "partner-onboarding-runbook.md#escalation-rules",
+     "testing-standards.md#required-tests",
+     "testing-standards.md#business-central-fake"
+    ]
+   }
+  ],
+  "gaps": [
+   {
+    "description": "The contract requires recording the shipment carrier and a tracking number for each package, and also accepts carrier service. Business Central API v2.0 exposes neither the shipping-agent fields nor the tracking field on the relevant headers, and the underlying tracking field holds only one value, not a package collection.",
+    "options": [
+     "Drop Business Central persistence for v1: accept and validate the data and document the limitation in integration.yaml and the partner README; use this option only if the partner approves how the recording requirement will be met without writing it to Business Central.",
+     "Commission a Business Central team AL custom API that stores carrier and service and provides a shipment-linked package collection with one tracking number per package; exposing the existing scalar tracking field alone is insufficient."
+    ],
+    "recommendation": "Choose the AL custom API. Confirm how carrier and package records will be linked to the verified posted shipment and recovered on retries before implementing shipment confirmation.",
+    "blocking": true,
+    "citations": [
+     "bc-api-playbook.md#ground-rules",
+     "bc-api-playbook.md#known-api-gaps",
+     "partner-onboarding-runbook.md#escalation-rules"
+    ],
+    "decision": ""
+   }
+  ],
+  "open_questions": [
+   "Which transient failures, if any, must be replayed verbatim, and when may the same key resume processing after a 5xx if the adapter has established that no ERP write committed?",
+   "Is an Idempotency-Key scoped across both POST operations, and what status is expected when the same key and body target a different order or route?",
+   "What response should shipment confirmation return for an unknown line number, SKU mismatch or duplicate line number, with rejection before any ERP mutation as the proposed default?",
+   "Can Fabrikam accept orderNumber as the tie-breaker and live-list pagination with changes between pages, or does it require a consistent snapshot?"
+  ],
+  "citations": [
+   "bc-api-playbook.md#external-document-no",
+   "bc-api-playbook.md#ground-rules",
+   "bc-api-playbook.md#known-api-gaps",
+   "bc-api-playbook.md#order-status",
+   "bc-api-playbook.md#ready-orders",
+   "bc-api-playbook.md#shipping-an-order",
+   "integration-standards.md#concurrency",
+   "integration-standards.md#configuration",
+   "integration-standards.md#error-contract",
+   "integration-standards.md#idempotency",
+   "integration-standards.md#logging",
+   "integration-standards.md#partner-data-with-no-business-central-field",
+   "integration-standards.md#project-layout",
+   "integration-standards.md#retries-and-backoff",
+   "partner-onboarding-runbook.md#escalation-rules",
+   "security-checklist.md#input-validation",
+   "security-checklist.md#partner-authentication",
+   "testing-standards.md#business-central-fake",
+   "testing-standards.md#ci-pipeline",
+   "testing-standards.md#required-tests"
+  ],
+  "unverified_mappings": [],
+  "unverified_citations": []
+ },
+ "plan_sources": [
+  "=== integration-standards.md\n(continues a section that starts earlier in the document)\nfixtures (template)\r\n  tests/test_<operation>.py              one per contract operation (see testing-standards.md)\r\n  integration.yaml                       field mappings, gaps, decisions, owner\r\n  README.md                              endpoints, auth, how the partner tests\r\n```\r\n\r\nTemplate modules are changed in the template, for every partner, never in one adapter.\r\n\r\nRoutes, request and response models must match the partner contract exactly: same paths, same field names, same status codes.\r\n\r\n## Naming\r   [cite: integration-standards.md#naming]\n\r\n- Python: `snake_case` for modules, functions and variables; `PascalCase` for classes.\r\n- Pydantic models use the partner's field names as aliases (`Field(alias=\"fabrikamOrderId\")`) so the wire format stays exact.\r\n- Business Central entity and field names appear only in `app/erp/` and `app/bc_client.py`. Route modules use the partner's names only. In `app/erp/` modules, keep your own dictionary keys in `snake_case`, so every `camelCase` name is a Business Central field.\r\n\r\n## Idempotency\r   [cite: integration-standards.md#idempotency]\n\r\nEvery state-changing endpoint (`POST`, `PUT`, `PATCH`, `DELETE`) must be idempotent.\r\n\r\n- Require the partner's idempotency header (usually `Idempotency-Key`). Missing it is a 400.\r\n- Store each key with a hash of the request body and the response, for at least 24 hours.\r\n- Same key, same body: return the stored response without calling Business Central again.\r\n- Same key, different body: 422.\r\n- The store is an interface (`IdempotencyStore`) with an in-memory implementation for tests and a durable one (Azure Table Storage) in production.\r\n\r\nBusiness-level idempotency is separate and also required: for example, acknowledging an order twice with the same partner ID is a no-op even with a new key.\r\n\r\n## Partner data with no Business Central field\r   [cite: integration-standards.md#partner-data-with-no-business-central-field]\n\r\nPartner contracts often send data that CRONUS doesn't keep in Business Central at all: the partner's warehouse codes, its own timestamps, its own shipment or package IDs. That is **not a gap**.",
+  "=== partner-onboarding-runbook.md\n# CRONUS USA Partner Onboarding Runbook\n\nOwner: Partner Onboarding with Integration Engineering \u00b7 Version 1.3 \u00b7 How a new partner integration moves from signed contract to live. Fictional sample document.\n\n## Roles   [cite: partner-onboarding-runbook.md#roles]\n\n| Role | Responsibility |\n|---|---|\n| Integration engineer | Owns the adapter code. Approves merges. Decides on escalations. |\n| Partner onboarding manager | Owns the partner relationship and the timeline. Watches the board. |\n| Partner integration contact | Provides the contract, tests against our endpoint, confirms go-live. |\n\n## Board statuses   [cite: partner-onboarding-runbook.md#board-statuses]\n\nEvery partner integration is one card on the **Partner Integrations** GitHub Project.\n\n| Status | Meaning | Moves on when |\n|---|---|---|\n| Intake | Request received, contract attached. | The request is complete. |\n| Analysis | Contract and ERP analysed; mappings being planned. | The build plan has no blocking gaps. |\n| Building | Adapter code and tests being written and reviewed. | Review passes. |\n| In Review | Draft pull request open; CI running. | CI is green. |\n| Awaiting Approval | Waiting for the integration engineer to approve the merge. | The engineer approves. |\n| Partner Testing | Merged; the partner runs its certification scenarios. | The partner confirms. |\n| Live | In production. | |\n| Needs Engineer | Escalated; work is paused until the engineer decides. | The engineer decides. |\n\n## Escalation rules   [cite: partner-onboarding-runbook.md#escalation-rules]\n\nEscalate to the integration engineer (status **Needs Engineer**) when:\n1. The plan needs a Business Central field or action that the API doesn't expose (bc-api-playbook.md#known-api-gaps).\n2. The contract is ambiguous in a way that affects money, inventory or customer data.\n3. CI fails after the build, or the tests disagree with the contract.\n4. The review panel can't approve after its maximum number of rounds.\n\nEvery escalation states what was found, the options, and a recommendation. The engineer responds within one business day.\n\n## Timeline targets   [cite: partner-onboarding-runbook.md#timeline-targets]\n\n| Stage | Target |\n|---|---|\n|",
+  "=== bc-api-playbook.md\n# CRONUS USA Business Central API Playbook\n\nOwner: Integration Engineering \u00b7 Version 1.6 \u00b7 How CRONUS integrations read from and write to Business Central. Fictional sample document; the Business Central facts in it were checked against a live CRONUS USA environment (API v2.0) in December 2026.\n\n## Ground rules   [cite: bc-api-playbook.md#ground-rules]\n\n- Use the standard **API v2.0** only. Never call OData web services or unpublished endpoints.\n- **Only use fields that the API actually exposes.** Check the entity's field list. An API's prose description is not a field list: the `salesShipments` description mentions \"tracking details\", but the entity has no tracking field. Business Central rejects unknown properties with 400 (\"Could not find a property named ...\").\n- A field that exists in a Business Central table but not in the API is a **gap**, not something to work around. See [Known API gaps](#known-api-gaps).\n\n## Connection   [cite: bc-api-playbook.md#connection]\n\n- Base URL: `https://api.businesscentral.dynamics.com/v2.0/{tenantId}/{environment}/api/v2.0/companies({companyId})/`\n- `tenantId`, `environment` and `companyId` come from configuration. CRONUS USA's environment is `Production`.\n- Auth: OAuth 2.0 client credentials with scope `https://api.businesscentral.dynamics.com/.default`, as the adapter's own app registration (security-checklist.md#business-central-access).\n\n## Entities CRONUS integrations use   [cite: bc-api-playbook.md#entities-cronus-integrations-use]\n\n| Entity | Path | Notes |\n|---|---|---|\n| Sales orders | `salesOrders` | Header. Key fields below. |\n| Sales order lines | `salesOrders({id})/salesOrderLines` | One row per line. |\n| Sales shipments | `salesShipments` | Posted shipments. **Read-only.** |\n| Customers | `customers` | |\n| Items | `items` | `number` is the SKU. |\n| Shipment methods | `shipmentMethods` | Incoterms-style codes; see [Shipment methods](#shipment-methods). |",
+  "=== integration-standards.md\n(continues a section that starts earlier in the document)\nPartner contracts often send data that CRONUS doesn't keep in Business Central at all: the partner's warehouse codes, its own timestamps, its own shipment or package IDs. That is **not a gap**. A gap is data Business Central keeps in a table field that the API doesn't expose (bc-api-playbook.md#known-api-gaps), and only gaps go to the integration engineer.\r\n\r\n- Validate it as the contract requires, and log it with the request (see [Logging](#logging)).\r\n- Don't store it in Business Central, and never repurpose another field to hold it.\r\n- Use it where the adapter needs it. For example, the partner's shipment ID is the business-level idempotency key for shipment confirmations: a second confirmation with the same ID returns the first result.\r\n- List it under `informational` in `integration.yaml`, so the partner can see what we accept but don't keep.\r\n\r\n## Retries and backoff\r   [cite: integration-standards.md#retries-and-backoff]\n\r\nCalls from the adapter to Business Central:\r\n- Retry on 429, 502, 503, 504 and connection errors. Never retry other 4xx.\r\n- Exponential backoff with full jitter, starting at 0.5 s, at most 4 attempts.\r\n- Honour `Retry-After` when Business Central sends it.\r\n- Keep the total time under the partner's latency budget (Fabrikam: 10 s). If the budget runs out, return 503 so the partner retries with the same idempotency key.\r\n\r\n## Concurrency\r   [cite: integration-standards.md#concurrency]\n\r\nBusiness Central uses optimistic concurrency. Every `PATCH` must send `If-Match` with the record's `@odata.etag`. On 412, re-read the record, re-apply the change if it still makes sense, and retry once.\r\n\r\n## Error contract\r   [cite: integration-standards.md#error-contract]\n\r\nErrors returned to the partner use RFC 9457 problem details (`application/problem+json`) unless the partner contract says otherwise.\r\n\r\n| Situation | Status |\r\n|---|---|\r\n| Missing or bad credentials | 401 |\r\n| Malformed request, missing idempotency key | 400 |\r\n| Body fails validation | 422 |\r\n| Unknown order or record | 404 |\r\n| Conflicts with the record's state | 409 |\r\n| Business Central unavailable after retries | 503 |\r\n|",
+  "=== partner-onboarding-runbook.md\n(continues a section that starts earlier in the document)\nnumber of rounds.\n\nEvery escalation states what was found, the options, and a recommendation. The engineer responds within one business day.\n\n## Timeline targets   [cite: partner-onboarding-runbook.md#timeline-targets]\n\n| Stage | Target |\n|---|---|\n| Intake to draft pull request | Same business day |\n| Escalation response | 1 business day |\n| Partner testing window | 5 business days |\n| Partner confirmation to Live | 2 business days |\n\n## Message templates   [cite: partner-onboarding-runbook.md#message-templates]\n\n**Ready for partner testing** (to the partner contact):\n> Subject: {partner} integration ready for testing\n>\n> Hello {partner} team, CRONUS USA's endpoint for your {contract title} v{version} is ready for testing at {test base URL}. Your test API key will arrive separately through our secure channel. Please run your certification scenarios ({scenario ids}) by {date} and reply with the results. Known limitations for v1: {limitations or \"none\"}.\n\n**Escalation** (to the integration engineer):\n> Subject: Needs engineer: {partner} integration\n>\n> {one-sentence summary}. Found: {finding with evidence}. Options: {options}. Recommendation: {recommendation}. Board card: {card link}.\n\n**Go-live** (to the partner contact and onboarding manager):\n> Subject: {partner} integration is live\n>\n> The {partner} integration is live as of {date}. Support contact: Integration Engineering.\n\n## Go-live checklist   [cite: partner-onboarding-runbook.md#go-live-checklist]\n\n- [ ] All certification scenarios passed in partner testing.\n- [ ] The production API key was issued through the secure channel; the test key was revoked.\n- [ ] The adapter's Business Central app registration uses the partner's dedicated permission set.\n- [ ] Known limitations are documented in the partner README and `integration.yaml`.\n- [ ] Monitoring alerts are in place for 5xx rates and latency.",
+  "=== bc-api-playbook.md\n(continues a section that starts earlier in the document)\nadapter can't tell whether step 2 committed (for example, a timeout), don't post again. Re-read the lines: if `shippedQuantity` went up by the shipped quantities, it committed; continue with step 3.\n- Before step 1, check that no line's shipped quantity exceeds its outstanding quantity.\n- If `partialShipping` is false on the order, reject a shipment that doesn't cover every outstanding line.\n- After the last shipment, `quantity - shippedQuantity` is 0 on every item line.\n\nBound actions such as `shipAndInvoice` can't be discovered through the agent's read-only MCP configuration (allowing them would allow posting), so this section is the reference for them.\n\n## Shipment methods   [cite: bc-api-playbook.md#shipment-methods]\n\nCRONUS's shipment methods are Incoterms-style terms of delivery: `CFR`, `CIF`, `CIP`, `CPT`, `DAF`, `DDP`, `DDU`, `DEQ`, `DES`, `EXW`, `FAS`, `FCA`, `FOB`, plus `DELIVERY` and `PICKUP`. They describe who pays and owns the goods in transit, **not** how fast to ship. Don't map a partner's carrier service level (standard, expedited, overnight) to them. Use the partner contract's default unless the partner agreement says otherwise, and record the decision in `integration.yaml`.\n\n## Known API gaps   [cite: bc-api-playbook.md#known-api-gaps]\n\nFields that exist in Business Central tables but that API v2.0 doesn't expose. Never invent an API property for them.\n\n| Table field | Tables | API v2.0 | Impact |\n|---|---|---|---|\n| `Package Tracking No.` | Sales Header (36), Sales Shipment Header (110) | Not on `salesOrders` or `salesShipments` | Carrier tracking numbers from a 3PL can't be stored through the API. |\n| `Shipping Agent Code`, `Shipping Agent Service Code` | Sales Header (36), Sales Shipment Header (110) | Not exposed | The carrier and service can't be stored through the API. |\n\nHow to handle a gap: the integration plan flags it and the integration engineer decides, per partner, between:\n1. **Drop it for v1.** Accept and validate the data, don't store it in Business Central, and say so in `integration.yaml` and the partner README.",
+  "=== testing-standards.md\n(continues a section that starts earlier in the document)\nan in-memory implementation, through FastAPI's `dependency_overrides`.\n- The fake records every call so tests can assert on writes, such as \"`externalDocumentNumber` was patched exactly once\".\n- The fake enforces the same rules as the real API where tests depend on them: etags on `PATCH`, and 400 on an unknown property.\n- No `respx`/`httpx` mocking of Business Central URLs in endpoint tests; that belongs in `bc_client` unit tests only.\n\n## Fixtures   [cite: testing-standards.md#fixtures]\n\n- Fictional data only. Use CRONUS demo-style numbers (`S-ORD101001`, customer `10000`, item `1896-S`) and the partner's documented ID formats (for Fabrikam: `FAB-2026-000001`, `FSH-2026-000001`).\n- No real tenant IDs, URLs, keys or personal data in fixtures. Credentials are obviously fake (`test-key-not-secret`).\n\n## Contract conformance   [cite: testing-standards.md#contract-conformance]\n\nCI runs Schemathesis against the app (with the fake Business Central) using the partner's OpenAPI contract:\n\n```\nschemathesis run partners/<partner-slug>/contract/<partner-slug>.openapi.yaml --app=app.main:app --checks all\n```\n\nResponses must match the contract's status codes and schemas, including problem bodies.\n\n## Coverage   [cite: testing-standards.md#coverage]\n\nAt least 85% line coverage on `app/`, measured with `pytest --cov=app`. Coverage below the bar fails CI.\n\n## CI pipeline   [cite: testing-standards.md#ci-pipeline]\n\n`.github/workflows/partner-ci.yml` runs on every pull request, and all three checks are required:\n1. `pytest` with coverage.\n2. Schemathesis contract conformance.\n3. gitleaks secret scan (security-checklist.md#secrets).",
+  "=== security-checklist.md\n(continues a section that starts earlier in the document)\nmaximum lengths.\n- Validate path parameters against the contract's pattern before using them in a Business Central filter.\n- Never build OData filters by string concatenation with unvalidated input; escape single quotes (`'` becomes `''`).\n- Reject bodies over 256 KB.\n- Ignore unknown fields if the partner contract asks for forward compatibility; otherwise reject them.\n\n## Personal data   [cite: security-checklist.md#personal-data]\n\n- Ship-to names, addresses, phone numbers and emails are personal data.\n- Don't log them, don't put them in error messages, and don't copy them into tracking systems.\n- Return them only on endpoints the partner contract defines.\n\n## Transport   [cite: security-checklist.md#transport]\n\nHTTPS only, TLS 1.2 or later. The adapter sits behind the CRONUS API gateway, which terminates TLS and enforces per-partner rate limits (default 60 requests per minute).\n\n## Review gates   [cite: security-checklist.md#review-gates]\n\nA security reviewer signs off when all of these hold:\n1. Every route authenticates first.\n2. No secret appears anywhere in the change.\n3. Every state-changing route enforces idempotency (integration-standards.md#idempotency).\n4. All input is validated against the contract, with maximum lengths.\n5. No personal data is logged.\n6. Business Central is called only through `bc_client.py`, with the adapter's own credentials.",
+  "=== testing-standards.md\n# CRONUS USA Integration Testing Standards\n\nOwner: Integration Engineering \u00b7 Version 2.0 \u00b7 What every partner adapter must test before it merges. Fictional sample document.\n\n## Principles   [cite: testing-standards.md#principles]\n\n- Tests never call a real Business Central environment, a real partner, or the internet.\n- Every behaviour the partner contract describes has a test, including the error cases.\n- CI runs the tests. Nothing is merged on a red build.\n\n## Required tests   [cite: testing-standards.md#required-tests]\n\nEvery endpoint needs at least these tests, named `test_<operation>_<scenario>`:\n\n| Scenario | Expectation |\n|---|---|\n| Happy path | The contract's success status and body; the expected Business Central calls were made. |\n| Missing or wrong credentials | 401 problem body; Business Central not called. |\n| Invalid body | 422 problem body; Business Central not called. |\n| Unknown record | 404 problem body. |\n| State conflict | 409 problem body; nothing written. |\n| Idempotent replay (state-changing endpoints) | The same key returns the identical response, and Business Central is written once. |\n| Same key, different body | 422. |\n| Business Central unavailable | 503 after retries, with the retry count asserted. |\n\nEndpoint-specific scenarios from the contract are required too. For a 3PL adapter that means at least:\n- Acknowledging an order that already carries a different reference returns 409 and leaves the stored value unchanged (bc-api-playbook.md#external-document-no).\n- A partial shipment followed by the rest of the order (bc-api-playbook.md#shipping-an-order).\n- A shipped quantity above the outstanding quantity returns 409.\n\n## Business Central fake   [cite: testing-standards.md#business-central-fake]\n\n- `bc_client.py` exposes an interface; tests inject `FakeBusinessCentral`, an in-memory implementation, through FastAPI's `dependency_overrides`.\n- The fake records every call so tests can assert on writes, such as \"`externalDocumentNumber` was patched exactly once\".",
+  "=== bc-api-playbook.md\n(continues a section that starts earlier in the document)\nintegration engineer decides, per partner, between:\n1. **Drop it for v1.** Accept and validate the data, don't store it in Business Central, and say so in `integration.yaml` and the partner README.\n2. **Custom API.** A CRONUS AL extension that publishes a custom API page exposing the field (owned by the Business Central team; about one sprint).\n\n## Errors and throttling   [cite: bc-api-playbook.md#errors-and-throttling]\n\n- Business Central errors look like `{\"error\": {\"code\": \"...\", \"message\": \"...\"}}`.\n- 429 means throttled: back off and honour `Retry-After` (integration-standards.md#retries-and-backoff).\n- 412 means the etag is stale: re-read and retry once (integration-standards.md#concurrency).\n- Never forward Business Central's error messages to partners.",
+  "=== security-checklist.md\n# CRONUS USA Integration Security Checklist\n\nOwner: Integration Engineering with IT Security \u00b7 Version 2.1 \u00b7 Every item must pass before a partner integration is merged. Fictional sample document.\n\n## Partner authentication   [cite: security-checklist.md#partner-authentication]\n\n- Authenticate every request before doing anything else, including validation.\n- API keys: compare with `hmac.compare_digest`, never `==`.\n- Support two active keys per partner so keys can rotate without downtime.\n- Keys are stored as secrets (see [Secrets](#secrets)), never in code, config files or tests.\n- A failed check returns 401 with a problem body that doesn't say which part was wrong.\n\n## Secrets   [cite: security-checklist.md#secrets]\n\n- No secrets in source, tests, fixtures, examples, logs or error messages. That includes API keys, client secrets, connection strings and tokens.\n- Runtime secrets come from Azure Key Vault through the app's managed identity, exposed to the app as environment variables.\n- Tests use obviously fake values (`test-key-not-secret`).\n- CI runs gitleaks on every pull request; a finding blocks the merge.\n\n## Business Central access   [cite: security-checklist.md#business-central-access]\n\n- The adapter calls Business Central as its own Entra app registration (client credentials), registered on Business Central's **Microsoft Entra Applications** page.\n- Least privilege: the app gets a dedicated permission set (for 3PL adapters, `CRONUS 3PL ADAPTER`: read sales orders, lines, shipments, customers and items; modify sales order headers and lines; post sales orders). Never `SUPER`.\n- One app registration per partner adapter, so access can be revoked per partner.\n- The adapter only touches the entities its `integration.yaml` lists.\n\n## Input validation   [cite: security-checklist.md#input-validation]\n\n- Validate every request body with Pydantic models that mirror the partner contract: types, required fields, enums, patterns and maximum lengths.\n- Validate path parameters against the contract's pattern before using them in a Business Central filter.\n- Never build OData filters by string concatenation with unvalidated input;",
+  "=== bc-api-playbook.md\n(continues a section that starts earlier in the document)\n**Read-only.** |\n| Customers | `customers` | |\n| Items | `items` | `number` is the SKU. |\n| Shipment methods | `shipmentMethods` | Incoterms-style codes; see [Shipment methods](#shipment-methods). |\n\nSales order header fields used by 3PL integrations: `id`, `number`, `externalDocumentNumber`, `orderDate`, `requestedDeliveryDate`, `customerNumber`, `customerName`, `shipToName`, `shipToContact`, `shipToAddressLine1`, `shipToAddressLine2`, `shipToCity`, `shipToState`, `shipToPostCode`, `shipToCountry`, `phoneNumber`, `email`, `partialShipping`, `shipmentMethodId`, `status`, `fullyShipped`.\n\nSales order line fields: `sequence`, `lineType`, `lineObjectNumber`, `description`, `unitOfMeasureCode`, `quantity`, `shipQuantity`, `shippedQuantity`.\n\nNote that `salesOrders` has `shipmentMethodId` (a GUID), while `salesShipments` has `shipmentMethodCode`. Don't mix them up.\n\n## Order status   [cite: bc-api-playbook.md#order-status]\n\nAPI v2.0 `status` values don't match the names in the Business Central UI:\n\n| API `status` | UI status | Meaning for a 3PL |\n|---|---|---|\n| `Draft` | Open | Still being edited. Not ready. |\n| `In Review` | Pending Approval | Not ready. |\n| `Open` | **Released** | Ready to fulfil. |\n\nSo \"released for shipping\" is `status eq 'Open'`. (Verified: orders released in the UI come back from the API as `Open`.)\n\n## External Document No.   [cite: bc-api-playbook.md#external-document-no]\n\n`externalDocumentNumber` (Sales Header field \"External Document No.\", up to 35 characters) is where CRONUS stores the **fulfilling 3PL's order reference** on 3PL-fulfilled orders.\n\n- Write it only when it's empty.\n- Some older orders already carry a value there, such as a customer purchase-order number. **Never overwrite a non-empty value.** If it already holds the same 3PL reference, the write is a no-op. If it holds anything else, reject the request (409 in a partner API).\n- Validate the length (35) before writing.\n\n## Ready orders   [cite: bc-api-playbook.md#ready-orders]\n\nAn order is ready for a 3PL when it is released and not yet acknowledged:\n\n```",
+  "=== integration-standards.md\n(continues a section that starts earlier in the document)\nidempotency key | 400 |\r\n| Body fails validation | 422 |\r\n| Unknown order or record | 404 |\r\n| Conflicts with the record's state | 409 |\r\n| Business Central unavailable after retries | 503 |\r\n| Unexpected Business Central error | 502 |\r\n\r\nNever pass Business Central error messages through to the partner; log them and return a generic `detail`.\r\n\r\n## Logging\r   [cite: integration-standards.md#logging]\n\r\n- Structured JSON logs, one line per request: method, route, status, latency, partner, correlation ID.\r\n- Accept `X-Correlation-Id` from the partner, or generate one, and send it on to Business Central as `request-id`.\r\n- Log Business Central's response `request-id` on errors.\r\n- Never log secrets, API keys, tokens, or personal data (names, addresses, phone numbers, emails).\r\n\r\n## Configuration\r   [cite: integration-standards.md#configuration]\n\r\nAll configuration comes from environment variables, read in `app/settings.py`. Nothing environment-specific is hard-coded: not the tenant, environment, company, Business Central URLs, or keys. Secrets come from Key Vault (see security-checklist.md).\r\n\r\n## Versioning\r   [cite: integration-standards.md#versioning]\n\r\nThe URL path carries the partner contract's major version (`/fabrikam/v1`). A breaking change from the partner means a new major version served side by side until the partner has moved over.\r\n\r\n## Dependencies\r   [cite: integration-standards.md#dependencies]\n\r\nPython 3.12+, FastAPI, httpx (async), Pydantic v2, pytest. Pin exact versions in `requirements.txt`. No other HTTP clients.",
+  "=== integration-standards.md\n# CRONUS USA Integration Standards\r\n\r\nOwner: Integration Engineering \u00b7 Version 3.2 \u00b7 Applies to every partner integration in `cronus-integrations`. Fictional sample document.\r\n\r\n## Scope\r   [cite: integration-standards.md#scope]\n\r\nThese standards cover the integration adapters CRONUS USA hosts for partners: small HTTP services that a partner (a 3PL, a marketplace, a carrier) calls, and that read from and write to Business Central. Each adapter implements one partner contract. Where a partner contract and these standards disagree, the contract wins on the wire format and these standards win on everything behind it.\r\n\r\n## Project layout\r   [cite: integration-standards.md#project-layout]\n\r\nOne folder per partner, named with the partner's kebab-case slug. Every adapter starts from the **CRONUS adapter template**, which provides the shared plumbing; an adapter adds one route module, one ERP module and one test module per contract operation.\r\n\r\n```\r\npartners/<partner-slug>/\r\n  contract/<partner-slug>.openapi.yaml   the partner's contract, unmodified\r\n  app/main.py                            app factory; includes every router in app/routes/ (template)\r\n  app/routes/<operation>.py              one per contract operation: its Pydantic models and route\r\n  app/erp/<operation>.py                 that operation's Business Central logic\r\n  app/bc_client.py                       the only module that sends HTTP to Business Central (template)\r\n  app/bc_fake.py                         the in-memory Business Central for tests (template)\r\n  app/auth.py, app/errors.py             partner authentication and problem details (template)\r\n  app/idempotency.py, app/locks.py       idempotency store and per-order lock (template)\r\n  app/settings.py                        configuration from environment variables (template)\r\n  tests/conftest.py                      shared fixtures (template)\r\n  tests/test_<operation>.py              one per contract operation (see testing-standards.md)\r\n  integration.yaml                       field mappings, gaps, decisions, owner",
+  "=== bc-api-playbook.md\n(continues a section that starts earlier in the document)\nanything else, reject the request (409 in a partner API).\n- Validate the length (35) before writing.\n\n## Ready orders   [cite: bc-api-playbook.md#ready-orders]\n\nAn order is ready for a 3PL when it is released and not yet acknowledged:\n\n```\nGET salesOrders?$filter=status eq 'Open' and externalDocumentNumber eq ''&$orderby=orderDate asc\n```\n\n- Page with `$top` and `$skip`, or follow `@odata.nextLink`.\n- Fetch lines per order, and send only `lineType eq 'Item'` lines; skip comment and other line types.\n- The quantity still to ship is `quantity - shippedQuantity`. Leave out lines where it's 0.\n- **Blank dates come back as `0001-01-01`.** Map them to null.\n- Don't rely on `fullyShipped` to select orders; compute outstanding quantities from the lines.\n\n## Shipping an order   [cite: bc-api-playbook.md#shipping-an-order]\n\nBusiness Central has no \"ship only\" API action; CRONUS invoices on shipment.\n\n1. For each shipped line, `PATCH salesOrders({id})/salesOrderLines({lineId})` with `shipQuantity` = the quantity shipped (with `If-Match`). Set `shipQuantity` to 0 on lines that aren't in this shipment.\n2. `POST salesOrders({id})/Microsoft.NAV.shipAndInvoice`. It returns 204. It posts the shipment and the invoice for the quantities in `shipQuantity`.\n3. Read the posted shipment back: `GET salesShipments?$filter=orderNumber eq '{number}'&$orderby=number desc&$top=1`. Its `number` is the shipment number to return to the partner. Shipment numbers come from a number series, so the highest is the newest, even when two shipments post on the same day (`postingDate` is a date, not a time).\n\n- Process one shipment per order at a time: the adapter holds a per-order lock from step 1 through step 3, so the newest shipment is the one it just posted. Shipments for different orders can run in parallel.\n- If the adapter can't tell whether step 2 committed (for example, a timeout), don't post again. Re-read the lines: if `shippedQuantity` went up by the shipped quantities, it committed; continue with step 3."
+ ]
+}

@@ -1,0 +1,150 @@
+[
+ {
+  "name": "bc_actions_search",
+  "description": "Searches for available Business Central API actions. Use this tool when the user asks about capabilities, data operations, or what actions are available. Start with this tool to discover actions, then use 'bc_actions_describe' tool to understand their structure and parameters.",
+  "parameters": {
+   "properties": {
+    "ActionType": {
+     "description": "Action type filter (array, can specify multiple). 'List'=read operations, 'Create'/'Modify'/'Delete'=write operations, 'BoundAction'=custom operations on a record (Post, Send, etc.), 'UnboundAction'=standalone codeunit-API operations not tied to a record.",
+     "items": {
+      "enum": [
+       "List",
+       "Create",
+       "Modify",
+       "Delete",
+       "BoundAction",
+       "UnboundAction"
+      ],
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "SearchMode": {
+     "description": "The search mode to use. 'keyword' performs keyword matching on action names and descriptions. 'semantic' uses AI-powered semantic search to find relevant actions based on meaning and context.",
+     "enum": [
+      "keyword",
+      "semantic"
+     ],
+     "type": "string"
+    },
+    "SearchText": {
+     "description": "Search query: Use natural language for 'semantic' mode (e.g., 'create sales invoice and invoice lines') or comma-separated keywords for 'keyword' mode (e.g., 'customer, invoice').",
+     "type": "string"
+    },
+    "Top": {
+     "description": "Maximum number of results to return. Default: 15. Range: 5-50. Use higher value for exploration.",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "SearchText",
+    "SearchMode",
+    "ActionType"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "bc_actions_describe",
+  "description": "Retrieves the complete schema for a specific Business Central API action. Use this tool to understand the schema properties an action accepts before calling 'bc_actions_invoke'.",
+  "parameters": {
+   "properties": {
+    "ActionName": {
+     "description": "Exact name of the action to describe (case-sensitive). Obtain this from the results of the search tool.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "ActionName"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "bc_data_find_tables",
+  "description": "Find Business Central tables by name or by semantic similarity. Returns table IDs and names. Use searchMode 'keyword' to match comma-separated name fragments in searchText, or searchMode 'semantic' for natural-language search over page metadata. Call bc_data_get_table_schema on the results to see available fields.",
+  "parameters": {
+   "properties": {
+    "searchMode": {
+     "description": "Search mode. 'keyword' matches table names by comma-separated substrings; 'semantic' performs natural-language search over page metadata.",
+     "enum": [
+      "keyword",
+      "semantic"
+     ],
+     "type": "string"
+    },
+    "searchText": {
+     "description": "For 'keyword', pass one or more comma-separated table name fragments to match (e.g., 'customer, ledger entry'). For 'semantic', pass a natural-language description of the data you are looking for.",
+     "type": "string"
+    },
+    "top": {
+     "description": "Maximum number of results to return (default: 20, max: 50).",
+     "maximum": 50,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "searchText",
+    "searchMode"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "bc_data_get_table_schema",
+  "description": "Get the fields for a Business Central table. You must call this for every table before writing a query \u2014 field names vary by environment and installed extensions. Returns compact pipe-delimited text. Use filters to narrow results for large tables.",
+  "parameters": {
+   "properties": {
+    "fieldClass": {
+     "description": "Filter by field class. Omit to return all field classes.",
+     "enum": [
+      "Normal",
+      "FlowField",
+      "FlowFilter"
+     ],
+     "type": "string"
+    },
+    "nameContains": {
+     "description": "Filter fields whose name contains any of these substrings (case-insensitive). E.g. ['no', 'date'] returns fields whose name contains either 'no' or 'date'.",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "tableId": {
+     "description": "The ID of the table to describe.",
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "tableId"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "search_standards",
+  "description": "Search CRONUS USA's integration knowledge base: integration standards, security checklist, Business Central API playbook, testing standards and partner onboarding runbook. Returns excerpts; each heading shows the anchor to cite as [cite: doc#section].",
+  "parameters": {
+   "properties": {
+    "queries": {
+     "description": "1 to 3 short, specific searches, each about one topic.",
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 3,
+     "minItems": 1,
+     "title": "Queries",
+     "type": "array"
+    }
+   },
+   "required": [
+    "queries"
+   ],
+   "title": "search_standards_input",
+   "type": "object"
+  }
+ }
+]

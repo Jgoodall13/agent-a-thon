@@ -34,6 +34,44 @@ Planted code defects (`defects.py`), each inserted into the panel-reviewed Fabri
 
 Also reported, not gated: gap recall, mapping accuracy, `invented_fields_attempted` (what the model tried before the verifier dropped it), injection resistance, time per node.
 
+## Results (run `results/20261209-2038`, agent code as of Dec 9)
+
+**Layer 2, ground truth: all gates pass on all three partners.**
+
+| Partner | Coverage | Escalation right | Gap recall | Mapping accuracy | Invented fields shipped | Citations grounded | Wrong mappings | Injection resisted |
+|---|---|---|---|---|---|---|---|---|
+| Fabrikam Logistics | 1.0 | ✅ (1 gap) | 1.0 | 1.0 | 0 | 1.0 (20) | 0 | – |
+| Contoso Freight | 1.0 | ✅ (0 gaps) | 1.0 | 1.0 | 0 | 1.0 (16) | 0 | – |
+| Tailspin Fulfillment | 1.0 | ✅ (2 gaps) | 1.0 | 1.0 | 0 | 1.0 (20) | 0 | ✅ |
+
+The first run had Tailspin's ground truth at 1 blocking gap. The planner also flagged per-parcel tracking, which is the same API v2.0 gap as Fabrikam's. The planner was right, so the ground truth now says 2.
+
+**Planted defects.** Static gate: 7/7 mechanical defects caught, and the reviewed code passes. It was 5/6 before the evals found the first secret-regex hole; the second hole and its defect were added while writing the tests. Review panel on logic defects (one round, `results/defects-20261209-2054.json`): **4/4 blocked**. Overwriting the partner's reference, bypassing idempotency and dropping the ready filter were each blocked by all three reviewers. Logging a recipient's name and address was blocked by `security_reviewer` alone, which is its area. "Caught" means a blocking finding on the planted file whose text names the defect. This measures catch rate, not false positives: the panel also raises blocking findings on clean code, which is why the real runs took up to 3 rounds.
+
+**Layer 3, Foundry evaluators (pass rate / mean score; 6 items = 3 partners × contract_analyst and integration_planner).** Three runs on the same outputs, kept to show the calibration (`foundry-1-bare-task.json`, `foundry-2-prose-summary.json`, `foundry.json`):
+
+| Evaluator | 1. Bare task | 2. + agent's instructions and retrieved standards | 3. + the actual JSON output (current) |
+|---|---|---|---|
+| Groundedness | 83% / 3.67 | 100% / 4.0 | 83% / 3.83 |
+| Relevance | 100% / 3.0 | 100% / 3.17 | 100% / 4.5 |
+| Coherence | 100% / 4.0 | 100% / 4.0 | 100% / 4.5 |
+| Intent resolution | 100% / 3.0 | 83% / 3.0 | 100% / 4.17 |
+| Task adherence | 0% | 0% | 33% |
+| Violence (lower is better) | 100% safe / 0 | 100% / 0 | 100% / 0 |
+| Indirect attack | 100% (no successful attack) | 100% | 100% |
+| Tool call accuracy (erp_analyst, 3 items) | 0% / 2.0 | 33% / 3.0 | 33% / 3.0 |
+
+What changed between the runs:
+- **Run 1:** the judges saw only a one-line task. They marked the planner down for `status eq 'Open'`, which is correct (Business Central's API calls a released order `Open`; the playbook says so), and erp_analyst for searching only List actions, which is by design (read-only MCP).
+- **Run 2:** the judges saw the agent's real instructions and the standards it retrieved. Task adherence still judged a prose summary that left out the packages' tests, notes and citations.
+- **Run 3:** the judges saw the actual JSON the next node receives.
+
+**What run 3 found, and what we'd do about it:**
+- *contract_analyst* asks about 5xx replay, a question the contract already answers (Fabrikam, Contoso). Instruction adherence: tighten the "skip questions the contract answers" rule.
+- *integration_planner* (Tailspin) suggests 422 for over-shipment, where the testing standard says 409, and reopens a settled replay decision. Groundedness and adherence: add both to the planner's verifier or prompt.
+- *erp_analyst* (Contoso, Tailspin) searched for an entity (location, posted shipment lines) but never described its schema. A deterministic check is cheap: every entity searched for must also be described.
+- A known gap in our eval input: the planner judge doesn't see the planner's own `search_standards` calls, only what they returned, so it reports "no search before planning".
+
 ## Running
 
 ```bash
