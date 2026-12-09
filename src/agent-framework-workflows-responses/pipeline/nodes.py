@@ -45,6 +45,7 @@ STATE_PLAN = "plan"
 STATE_VERDICT = "verdict"
 STATE_PR = "pull_request"
 STATE_TESTS = "tests"
+STATE_RETRY = "retry_request"  # a request stopped on something the user can fix (sign-in); "continue" resumes it
 
 
 def _last_user_text(messages: list[Message]) -> str:
@@ -86,8 +87,13 @@ class Intake(Executor):
         response = await agent.run(text, options={"response_format": OnboardingRequest})
         request = response.value.model_copy(update={"raw_text": text})
         if not request.partner_slug.strip():
-            await ctx.yield_output(NOT_A_REQUEST)
-            return
+            retry = ctx.get_state(STATE_RETRY)  # workflow state survives across turns of one conversation
+            if not retry:
+                await ctx.yield_output(NOT_A_REQUEST)
+                return
+            request = OnboardingRequest.model_validate(retry)
+            await ctx.yield_output(f"**intake**: picking up the {request.partner_name} request where it stopped.\n\n")
+        ctx.set_state(STATE_RETRY, None)
         ctx.set_state(STATE_REQUEST, request.model_dump(mode="json"))
         await ctx.yield_output(
             f"**intake**: {request.partner_name} ({request.partner_type}). "
@@ -239,8 +245,9 @@ class ErpAnalyst(Executor):
             await ctx.yield_output(
                 "**erp_analyst**: I need to read Business Central's schema as you. "
                 f"[Sign in to Business Central]({consent.consent_url}) (once; Foundry keeps the token, "
-                "the agent never sees it), then send the onboarding request again.\n\n"
+                "the agent never sees it), then reply **continue**.\n\n"
             )
+            ctx.set_state(STATE_RETRY, request.model_dump(mode="json"))
             return
         except BusinessCentralAuthError as error:
             await ctx.yield_output(f"**erp_analyst**: stopped. Business Central sign-in unavailable: {error}\n\n")
@@ -353,8 +360,11 @@ class IntegrationPlanner(Executor):
 
     @handler
     async def plan(self, results: list[ContractSpec | ErpContext], ctx: WorkflowContext[BuildPlan, str]) -> None:
-        contract = next(r for r in results if isinstance(r, ContractSpec))
-        erp = next(r for r in results if isinstance(r, ErpContext))
+        # Newest of each: a run that stopped part-way (e.g. at sign-in) can leave an older analysis in the fan-in.
+        contract = [r for r in results if isinstance(r, ContractSpec)][-1]
+        erp = [r for r in results if isinstance(r, ErpContext)][-1]
+        if len(results) > 2:
+            logger.info("integration_planner: %d analyses in the fan-in; using the newest of each.", len(results))
         request = OnboardingRequest.model_validate(ctx.get_state(STATE_REQUEST))
         prompt = (
             f"Partner: {request.partner_name} ({request.partner_type}), slug '{request.partner_slug}'.\n"

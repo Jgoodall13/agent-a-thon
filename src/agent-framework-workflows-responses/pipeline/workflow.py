@@ -12,6 +12,7 @@ Patterns: sequential, fan-out/fan-in (twice), bounded group chat, human-in-the-l
 escalation of plan gaps before the build, merge approval after CI).
 """
 
+import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -39,6 +40,7 @@ WORKFLOW_DESCRIPTION = (
     "integration out, approved by an engineer."
 )
 BUILDERS = 3
+logger = logging.getLogger(__name__)
 
 APPROVE_WORDS = {"approve", "approved", "yes", "y", "lgtm", "ship it", "go", "send it"}
 
@@ -52,8 +54,22 @@ class ChatFriendlyWorkflowAgent(WorkflowAgent):
     approval request is pending and the turn is plain text, "approve" (and friends)
     approves it and anything else rejects it, with the text kept as notes.
 
-    Overrides a private hook of agent-framework-core (pinned in uv.lock); re-check on upgrade.
+    It also ignores an approval the workflow already consumed (a chat UI re-sending a card) and shows
+    the request that is really pending instead of failing the turn.
+
+    Overrides private hooks of agent-framework-core (pinned in uv.lock); re-check on upgrade.
     """
+
+    _resurface_pending = False
+
+    async def _run_core(self, input_messages, checkpoint_id, checkpoint_storage, streaming, *args, **kwargs):
+        self._resurface_pending = False
+        async for event in super()._run_core(input_messages, checkpoint_id, checkpoint_storage, streaming, *args, **kwargs):
+            yield event
+        if self._resurface_pending:  # the turn was only a stale approval: show what is really pending again
+            pending = await self.workflow._runner_context.get_pending_request_info_events()
+            for event in pending.values():
+                yield event
 
     def _extract_function_responses(
         self,
@@ -69,7 +85,17 @@ class ChatFriendlyWorkflowAgent(WorkflowAgent):
             if isinstance(event.data, Content) and event.data.type == "function_approval_request"
         ]
         if not is_plain_text or len(approvals) != 1:
-            return super()._extract_function_responses(input_messages, pending_requests)
+            responses = super()._extract_function_responses(input_messages, pending_requests)
+            # A chat UI can re-send an approval the workflow already consumed (the Foundry playground
+            # does when its card stays clickable). The workflow raises on an unknown request ID and the
+            # turn fails, so drop stale ones: the run then re-surfaces whatever is really pending.
+            stale = [request_id for request_id in responses if request_id not in pending_requests]
+            for request_id in stale:
+                logger.warning("Ignoring a response for request %s: it is no longer pending.", request_id)
+                del responses[request_id]
+            if stale and not responses:
+                self._resurface_pending = True
+            return responses
 
         request_id, approval_request = approvals[0]
         reply = " ".join(c.text for c in contents if c.text).strip()
