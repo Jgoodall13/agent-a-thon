@@ -176,5 +176,5 @@ Re-check these before recording; they vary a little from run to run.
 
 - Planted-defect eval: mutate the saved, approved code (remove the 409 overwrite guard, hard-code a key, log a customer name, bypass idempotency) and measure what the panel and the static checks catch.
 - The real PR on GitHub, CI running pytest and gitleaks, and the board card moving.
-- `test_monitor` escalating when CI deviates: the second escalation trigger.
+- **Red CI as the safety net (hosted v8, Dec 9).** Both real runs so far: the builders' code passed, the panel's revisions broke one test, CI caught it, and test_monitor quoted the failing test on the merge card (`test_confirm_shipment_definite_action_rejection_can_retry`). Approving anyway → GitHub answers "405 Repository rule violations found: required status check pytest is failing", and the PR goes back to draft. *Show:* approve the red build on camera to prove the machine gate holds even when the human gate says yes. Talking point: the agent never runs code, so CI is its test oracle; a bounded CI fix loop is the natural next step (deliberately not built for the deadline).
 - Evals in CI: schema adherence, citation groundedness, defect catch rate and contract coverage, using the `unverified_*` signals.
