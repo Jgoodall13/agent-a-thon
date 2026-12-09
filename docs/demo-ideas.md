@@ -119,7 +119,14 @@ Good material for "how it went from prototype to production-ready".
   - an explicit blocking bar, with at most 3 blocking findings each;
   - "never blocking" categories, including "template follow-up";
   - rounds 2 and 3 are verification only.
-- **CI is the backstop, by design.** After review, the generated tests ran 120 passed, 1 failed (a 500 where the test expected 502), at 88% coverage. That one failure is what `test_monitor` exists for: CI deviations go back to the engineer.
+
+  Second run, same plan: **APPROVED in round 3**, 9 reviews, about 4 minutes. Round 1 still found real problems:
+  - **security:** any FAB-shaped reference was accepted as proof of acknowledgement, so it could authorize posting a shipment and invoice;
+  - **security:** request models accepted Python field names in place of the contract's;
+  - **standards:** a 412 halfway through staging could leave a partial `shipQuantity` behind.
+- **We told the builders "simple, correct code beats clever code".** Builder output got smaller (1,545 lines, 45 tests), all three packages passed the static checks first time, and the generated tests ran **114 passed, 0 failed, 92% coverage before any review**. The first run had 6 failures before review.
+- **The author says what it can't fix.** Its replies flag production blockers honestly: "Still a production blocker: the template exposes no durable shipment-ID claim ... add that capability to the shared template before go-live." That's a template follow-up for the engineer, not something hidden.
+- **CI is the backstop, by design.** After review, the approved code ran **129 passed, 1 failed, 93% coverage**. The one failure was in rollback code the reviewers asked for in round 2. That's what `test_monitor` exists for: a CI deviation goes back to the engineer. (The first run's reviewed code: 120 passed, 1 failed, 88%.)
 
 ## Numbers worth quoting
 
@@ -135,6 +142,11 @@ Re-check these before recording; they vary a little from run to run.
 | Standards sections cited, all grounded | 17 |
 | Live Business Central MCP calls | 7–8 |
 | Real gaps | 1 (carrier and per-package tracking), escalated |
+| Turn 2, decision → reviewed code (local, Dec 8) | builders about 2.3 min in parallel, review panel about 4 min |
+| Generated code per onboarding | about 1,500–2,000 lines and 45+ tests on top of the template (PR: 27 files) |
+| Builder code, first try | 114/114 tests pass, 92% coverage, all static checks pass |
+| Review panel | 3 reviewers + author, 3 rounds, 9 blocking findings in round 1 |
+| After review | 129/130 tests pass, 93% coverage; CI catches the one regression |
 | The same work by hand | days of an integration engineer's time (Jacob's NetSuite experience) |
 
 ## Moments to show on screen
@@ -149,7 +161,7 @@ Re-check these before recording; they vary a little from run to run.
 
 ## Still to come (add results here as they land)
 
-- Real builders plus the `GroupChatBuilder` review panel. A planted defect gets caught by the `erp_expert` reviewer.
+- Planted-defect eval: mutate the saved, approved code (remove the 409 overwrite guard, hard-code a key, log a customer name, bypass idempotency) and measure what the panel and the static checks catch.
 - The real PR on GitHub, CI running pytest, schemathesis and gitleaks, and the board card moving.
 - `test_monitor` escalating when CI deviates: the second escalation trigger.
 - Evals in CI: schema adherence, citation groundedness, defect catch rate and contract coverage, using the `unverified_*` signals.

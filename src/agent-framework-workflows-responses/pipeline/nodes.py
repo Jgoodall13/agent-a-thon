@@ -762,7 +762,19 @@ class ReviewPanel(Executor):
         try:
             async with knowledge_base() as kb:
                 standards = await kb.prefetch(anchors)
-            outcome = await run_review(artifacts, contract_text=contract_text, erp=erp, standards=standards, notes=notes)
+            await ctx.yield_output(
+                f"**review_panel**: group chat starting: `security_reviewer`, `standards_reviewer` and `erp_reviewer` "
+                f"review {sum(len(a.files) for a in artifacts)} files against {len(anchors)} standards sections; "
+                "the `author` fixes what they find.\n\n"
+            )
+            outcome = await run_review(
+                artifacts,
+                contract_text=contract_text,
+                erp=erp,
+                standards=standards,
+                notes=notes,
+                on_turn=ctx.yield_output,
+            )
         except Exception as error:  # noqa: BLE001 - stop visibly; never publish unreviewed code
             logger.exception("review_panel failed")
             await ctx.yield_output(f"**review_panel**: stopped ({type(error).__name__}): {error}\n\n")
@@ -781,25 +793,13 @@ class ReviewPanel(Executor):
 
 
 def _panel_progress(result: PanelVerdict, before: list[CodeArtifact], seconds: float) -> str:
+    """The panel's closing line. Each turn was already reported as it happened."""
+    blocking = sum(1 for n in result.transcript for f in n.findings if f.blocking)
     lines = [
-        f"**review_panel** (group chat: security, standards and ERP reviewers, plus the author): "
-        f"**{result.verdict}** after {result.rounds} round(s), {len(result.transcript)} reviews ({seconds:.0f}s)."
+        f"**review_panel**: **{result.verdict}** after {result.rounds} round(s): {len(result.transcript)} reviews, "
+        f"{blocking} blocking finding(s) raised ({seconds:.0f}s)."
     ]
     original = {f.path: f.content for a in before for f in a.files}
-    for round_no in range(1, result.rounds + 1):
-        notes = [n for n in result.transcript if n.round == round_no]
-        parts = []
-        for n in notes:
-            blocking = [f for f in n.findings if f.blocking]
-            if n.verdict == "APPROVED":
-                parts.append(f"`{n.reviewer}` approved")
-            else:
-                first = blocking[0] if blocking else None
-                parts.append(
-                    f"`{n.reviewer}` {len(blocking)} blocking"
-                    + (f" (e.g. {first.file}: {first.issue[:160]}{'...' if len(first.issue) > 160 else ''})" if first else "")
-                )
-        lines.append(f"- Round {round_no}: " + "; ".join(parts) + ".")
     changed = [f.path for a in result.artifacts for f in a.files if original.get(f.path) != f.content]
     if changed:
         lines.append(f"- The author revised {len(changed)} file(s): {', '.join(f'`{p}`' for p in changed)}.")

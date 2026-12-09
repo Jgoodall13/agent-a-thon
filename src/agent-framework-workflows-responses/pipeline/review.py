@@ -15,6 +15,7 @@ the standards. No tools at all: they can't reach the ERP, GitHub or the network.
 import json
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from agent_framework import Agent, Message
@@ -68,7 +69,13 @@ Never blocking (list at most 2 of these, as non-blocking):
 - hypothetical edge cases no real partner sends (huge numbers, exotic number formats, precision
   beyond what Business Central stores);
 - scale-out concerns: the adapter runs as one replica, by design;
+- races with people editing the same order in Business Central at the same moment, beyond the
+  etag checks the standards require;
 - anything only a template change can fix; say "template follow-up".
+
+Failing closed is a correct fix: when a Business Central write's outcome is unknown, stopping with
+a 503 and leaving the order for an operator, without writing again, meets the playbook. Don't
+demand automatic recovery, rollback or reconciliation machinery.
 
 How to review:
 - At most 3 blocking findings: the most important ones.
@@ -93,6 +100,8 @@ since your last turn.
 - Fix a non-blocking finding only if it's a one-line change.
 - Prefer the smallest correct fix. Don't add infrastructure (journals, fences, distributed locks):
   the template's idempotency store and per-order lock are the concurrency controls.
+- When a write's outcome is unknown, fail closed: return a 503 problem and don't write again.
+  Don't build automatic rollback or reconciliation; an operator handles that case.
 - Keep the tests passing against the fake: update tests when behaviour changes.
 """
 
@@ -132,14 +141,24 @@ def select_speaker(state) -> str:  # noqa: ANN001 - GroupChatState
 
 class _Termination:
     """Stops on unanimous approval, or when the last allowed round still has blocking findings.
-    Keeps the latest conversation: the group chat's own output is only a completion message."""
 
-    def __init__(self) -> None:
+    It runs after every turn, so it also reports each turn as it happens (`on_turn`): the panel
+    takes minutes, and the chat shows it working. And it keeps the latest conversation, because
+    the group chat's own output is only a completion message.
+    """
+
+    def __init__(self, on_turn: Callable[[str], Awaitable[None]] | None = None) -> None:
         self.conversation: list[Message] = []
+        self.on_turn = on_turn
+        self._reported = 0
 
-    def __call__(self, conversation: list[Message]) -> bool:
+    async def __call__(self, conversation: list[Message]) -> bool:
         self.conversation = list(conversation)
         turns = _turns(conversation)
+        if self.on_turn:
+            for index in range(self._reported, len(turns)):
+                await self.on_turn(_turn_line(turns[: index + 1]))
+            self._reported = len(turns)
         this_round = [(n, t) for n, t in _since_author(turns) if n in REVIEWERS]
         if len({n for n, _ in this_round}) < len(REVIEWERS):
             return False
@@ -147,6 +166,28 @@ class _Termination:
             return True
         review_rounds = 1 + sum(1 for n, _ in turns if n == AUTHOR)
         return review_rounds >= MAX_REVIEW_ROUNDS
+
+
+def _turn_line(turns: list[tuple[str, str]]) -> str:
+    """One chat line for the newest turn."""
+    name, text = turns[-1]
+    round_no = 1 + sum(1 for n, _ in turns[:-1] if n == AUTHOR)
+    if name == AUTHOR:
+        try:
+            turn = AuthorTurn.model_validate_json(text)
+            changed = ", ".join(f"`{f.path}`" for f in turn.files) or "no files"
+            return f"**review_panel** · round {round_no} · `author` revised {changed}.\n\n"
+        except ValueError:
+            return f"**review_panel** · `author` replied.\n\n"
+    review = _reviewer_turn(text)
+    if not review:
+        return f"**review_panel** · round {round_no} · `{name}` replied.\n\n"
+    blocking = [f for f in review.findings if f.blocking]
+    if review.verdict == "APPROVED":
+        return f"**review_panel** · round {round_no} · `{name}`: approved. {review.summary}\n\n"
+    first = blocking[0] if blocking else None
+    detail = f" First: `{first.file}`: {first.issue[:220]}{'...' if len(first.issue) > 220 else ''}" if first else ""
+    return f"**review_panel** · round {round_no} · `{name}`: {len(blocking)} blocking finding(s).{detail}\n\n"
 
 
 def _task(
@@ -168,7 +209,13 @@ def _task(
 
 
 async def run_review(
-    artifacts: list[CodeArtifact], *, contract_text: str, erp: ErpContext, standards: str, notes: list[str]
+    artifacts: list[CodeArtifact],
+    *,
+    contract_text: str,
+    erp: ErpContext,
+    standards: str,
+    notes: list[str],
+    on_turn: Callable[[str], Awaitable[None]] | None = None,
 ) -> ReviewOutcome:
     client = make_chat_client()
     reviewers = [
@@ -188,7 +235,7 @@ async def run_review(
         instructions=AUTHOR_INSTRUCTIONS,
         default_options={"response_format": AuthorTurn},
     )
-    termination = _Termination()
+    termination = _Termination(on_turn)
     workflow = GroupChatBuilder(
         name="review_panel",
         participants=[*reviewers, author],

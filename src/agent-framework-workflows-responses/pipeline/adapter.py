@@ -275,6 +275,7 @@ jobs:
       - name: Test every partner adapter (pytest, coverage >= 85%)
         run: |
           for dir in partners/*/; do
+            [ -f "$dir/requirements.txt" ] || continue
             echo "::group::$dir"
             python -m venv "$dir/.venv"
             "$dir/.venv/bin/pip" install -q -r "$dir/requirements.txt"
@@ -412,7 +413,8 @@ BC_MODE=fake PARTNER_API_KEYS=test-key-not-secret uvicorn app.main:app
 
 
 def assemble_adapter(*, request, contract, contract_text: str, erp: ErpContext, plan, verdict, workflow: str) -> dict[str, str]:  # noqa: ANN001
-    """Every file of the pull request, keyed by repository path."""
+    """Every file of the pull request, keyed by repository path. Only partners/<slug>/: CI lives in
+    the repo (repo_bootstrap) and the agent's token can't change it."""
     facts = contract_facts(contract_text)
     root = f"partners/{request.partner_slug}"
     files = render_template(
@@ -426,6 +428,21 @@ def assemble_adapter(*, request, contract, contract_text: str, erp: ErpContext, 
         files.update({f.path: f.content for f in artifact.files})
     files["integration.yaml"] = integration_yaml(request, contract, plan, verdict, workflow, facts)
     files["README.md"] = readme(request, contract, plan, verdict, facts)
-    result = {f"{root}/{path}": text for path, text in files.items()}
-    result[".github/workflows/partner-ci.yml"] = PARTNER_CI
-    return result
+    return {f"{root}/{path}": text for path, text in files.items()}
+
+
+REPO_README = """# cronus-integrations
+
+CRONUS USA, Inc.'s partner integrations (fictional; Business Central demo company). One folder per
+partner under `partners/`, each built by the ERP Integrator on the CRONUS adapter template, reviewed by
+its review panel, and merged only after an integration engineer approves.
+
+CI (`.github/workflows/partner-ci.yml`) runs on every pull request: pytest with coverage (at least 85%)
+for every partner, and a gitleaks secret scan. The agent's token can write partner code and pull
+requests, but not workflows, so it can't change its own CI.
+"""
+
+
+def repo_bootstrap() -> dict[str, str]:
+    """The integrations repo's one-time setup, committed by a person, not the agent."""
+    return {"README.md": REPO_README, ".github/workflows/partner-ci.yml": PARTNER_CI}
