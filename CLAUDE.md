@@ -183,7 +183,7 @@ The graph has the ERP Integrator shape (`WORKFLOW_NAME = "erp-integrator-v2"`, b
   - **Business Central doesn't need the routing headers:** without them, every tool takes `environmentName` and `company` as arguments (verified).
   - **Toolbox route built and verified locally (2026-12-08).**
     - Setup: connection `BusinessCentralMCP` (OAuth passthrough, client = the "(dev)" app, which now also has a client secret and Foundry's Web redirect URL), in toolbox `tb-erp-readonly`. Jacob consented once as the work account.
-    - Code: `bc_mcp.business_central_tool()` uses the toolbox when there's no local cached sign-in (that's hosted), or when `BC_ACCESS=toolbox`.
+    - Code: `bc_mcp.business_central_tool()` uses the toolbox when there's no local cached sign-in (that's hosted), or when `BC_ACCESS=toolbox`. It pins toolbox **version 2** (`BC_TOOLBOX_VERSION`), the one with Tool search off; the toolbox's portal default is still v1. A full Fabrikam run through the toolbox matches the direct run (1 gap, 8 calls, all fields verified).
     - Toolbox tools are prefixed with the connection name (`BusinessCentralMCP___bc_actions_describe`; use `remote_name()`). `_BusinessCentralToolbox.call_tool` forces `environmentName`/`company` on every call.
     - The toolbox exposes all 9 Business Central tools. The client allowlist still limits `erp_analyst` to 4, which **needs "Tool search" off** on the toolbox (with it on, the tools hide behind `tool_search`/`call_tool`).
     - A user without consent gets a sign-in link from `erp_analyst` (`BusinessCentralConsentRequired`).

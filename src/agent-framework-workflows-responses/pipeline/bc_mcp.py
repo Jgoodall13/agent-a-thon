@@ -53,6 +53,9 @@ CONNECT_RETRIES = 4
 REQUEST_TIMEOUT_S = 60
 
 DEFAULT_TOOLBOX_NAME = "tb-erp-readonly"
+# Pinned like a dependency: v2 is "Tool search" off, so the Business Central tools are listed
+# directly and the client allowlist can apply. A new toolbox version is adopted deliberately.
+DEFAULT_TOOLBOX_VERSION = "2"
 TOOLBOX_TOOL_PREFIX = "BusinessCentralMCP___"  # Foundry prefixes toolbox tools with the connection name
 
 
@@ -166,10 +169,11 @@ async def _toolbox_tool() -> AsyncIterator[MCPStreamableHTTPTool]:
     install_toolbox_handshake_workaround()
     project = os.environ["FOUNDRY_PROJECT_ENDPOINT"].rstrip("/")
     name = os.environ.get("BC_TOOLBOX_NAME", DEFAULT_TOOLBOX_NAME)
+    version = os.environ.get("BC_TOOLBOX_VERSION", DEFAULT_TOOLBOX_VERSION)
     with DefaultAzureCredential() as credential:  # you locally, the agent identity when hosted
         tool = _BusinessCentralToolbox(
             credential,
-            url=f"{project}/toolboxes/{name}/mcp?api-version=v1",
+            url=f"{project}/toolboxes/{name}/versions/{version}/mcp?api-version=v1",
             name=name,
             allowed_tools=[TOOLBOX_TOOL_PREFIX + t for t in ALLOWED_TOOLS],
             approval_mode="never_require",
