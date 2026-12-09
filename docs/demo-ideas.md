@@ -76,7 +76,15 @@ Add to it as we go. Each entry follows the pattern **we did X, because Y, and go
 
   `scripts/grant-agent-roles.ps1` grants only what's missing and has a `-WhatIf` dry run.
 - **Partner contracts are read only from a Blob container.** The name is validated and the size capped, and the model never fetches a URL. A contract is untrusted input, so the model can't be talked into fetching anything.
-- **Tool permissions follow the node.** Only `publisher` and `release` will write to GitHub, through their own toolbox (`tb-github-write`). Builders can't push.
+- **Tool permissions follow the node (GitHub, Dec 9).** The GitHub credential lives only in the Foundry toolbox `tb-github-write`, never in the container.
+  - **Five layers:**
+    1. A fine-grained token scoped to **one repo**, with **no Workflows permission**, so the agent can't edit its own CI.
+    2. A separate toolbox per permission tier (`tb-erp-readonly` vs `tb-github-write`).
+    3. **Per-node allowlists.** The toolbox exposes **43** GitHub tools, including `create_repository`, `delete_file` and `actions_run_trigger`. The publisher may call 4, test_monitor 2 (read-only) and release 3.
+    4. Code, not a model, makes every GitHub call, and refuses an argument the tool doesn't declare.
+    5. GitHub's branch ruleset: PR required, `pytest` and `gitleaks` must pass, no force pushes.
+  - **Merge exactly what was tested.** `release` passes `expectedHeadSha`, the commit CI tested and the engineer approved. GitHub refuses the merge if anything was pushed after.
+  - An engineer approving a red build still can't merge it: the ruleset refuses. Human gate plus machine gate.
 
 ## Production hardening (bugs we hit and fixed)
 
@@ -97,6 +105,9 @@ Good material for "how it went from prototype to production-ready".
 - **Sign in, then "continue".** When sign-in stops `erp_analyst`, the request is saved in checkpointed workflow state, so "continue" resumes it instead of making you paste it again.
   - Side fix: the stopped run had left an old contract analysis in the fan-in, so the planner now uses the newest analysis of each kind.
 - **Intake stops cleanly on a non-request.** "hi" gets a friendly example in about 3 seconds, instead of fanning out to the analysts and failing with a confusing error.
+
+- **CI would have failed on the first real PR.** `gitleaks-action` lists a PR's commits through the API, and our least-privilege CI token (`contents: read`) had no pull-request access. Found by reading the action's source before the first PR, not after. Fixed with `pull-requests: read`, and PR comments turned off because the token is read-only.
+- **A double space broke GitHub auth.** The toolbox connection's header value read `Bearer␣␣<token>`, and GitHub answered "Authorization header is badly formatted". We isolated it by sending the token straight to GitHub's MCP server, once with one space (200) and once with two (400): same error, one character.
 
 ## Building and reviewing code (Phase 2, Dec 8)
 
@@ -164,6 +175,6 @@ Re-check these before recording; they vary a little from run to run.
 ## Still to come (add results here as they land)
 
 - Planted-defect eval: mutate the saved, approved code (remove the 409 overwrite guard, hard-code a key, log a customer name, bypass idempotency) and measure what the panel and the static checks catch.
-- The real PR on GitHub, CI running pytest, schemathesis and gitleaks, and the board card moving.
+- The real PR on GitHub, CI running pytest and gitleaks, and the board card moving.
 - `test_monitor` escalating when CI deviates: the second escalation trigger.
 - Evals in CI: schema adherence, citation groundedness, defect catch rate and contract coverage, using the `unverified_*` signals.

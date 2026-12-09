@@ -962,7 +962,7 @@ def _pr_body(request: OnboardingRequest, plan: BuildPlan, verdict: PanelVerdict,
 
 
 _LOG_TIME = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z\s?")
-_FAILURE_LINE = re.compile(r"^(FAILED |ERROR |E\s{2,}|.*Required test coverage|.*leaks? found|.*WRN leaks)")
+_FAILURE_LINE = re.compile(r"^(FAILED |ERROR |E\s{2,}|.*Required test coverage.*not reached|.*leaks? found|.*WRN leaks)")
 
 
 def _failure_lines(log: str, limit: int = 8) -> list[str]:
@@ -987,6 +987,7 @@ class TestMonitor(Executor):
         try:
             async with github("test_monitor") as gh:
                 runs = await self._wait(gh, pr, ctx, started)
+                head_sha = await gh.head_sha(pr.number)  # what CI just tested; release merges only this
                 checks: list[CheckResult] = []
                 deviations: list[str] = []
                 for name in CI_CHECKS:
@@ -1004,7 +1005,7 @@ class TestMonitor(Executor):
                         deviations += [f"`{name}`: {l}" for l in lines] or [f"`{name}` {run.conclusion}: {run.url}"]
         except Exception as error:  # noqa: BLE001
             logger.exception("test_monitor failed")
-            checks, deviations = [], [f"Couldn't read CI ({type(error).__name__}): {error}"]
+            head_sha, checks, deviations = "", [], [f"Couldn't read CI ({type(error).__name__}): {error}"]
 
         if checks and all(c.conclusion in ("success", "skipped", "neutral") for c in checks):
             status = "passed"
@@ -1012,7 +1013,13 @@ class TestMonitor(Executor):
             status = "failed"
         else:
             status = "pending"
-        report = TestReport(status=status, checks=checks, deviations=deviations, seconds=round(time.monotonic() - started))
+        report = TestReport(
+            status=status,
+            checks=checks,
+            deviations=deviations,
+            seconds=round(time.monotonic() - started),
+            head_sha=head_sha,
+        )
         ctx.set_state(STATE_TESTS, report.model_dump(mode="json"))
         await ctx.yield_output(
             f"**test_monitor**: CI **{status}** after {report.seconds:.0f}s: "
@@ -1165,22 +1172,28 @@ class Release(Executor):
         request = OnboardingRequest.model_validate(ctx.get_state(STATE_REQUEST))
         contract = ContractSpec.model_validate(ctx.get_state(STATE_CONTRACT))
         pr = PullRequestRef.model_validate(ctx.get_state(STATE_PR))
+        tested = TestReport.model_validate(ctx.get_state(STATE_TESTS)) if ctx.get_state(STATE_TESTS) else None
         notes = approved.approver_notes.strip()
         started = time.monotonic()
         try:
             async with github("release") as gh:
-                await gh.mark_ready(pr.number)
-                await gh.merge(
-                    pr.number,
-                    f"{request.partner_name} adapter (#{pr.number})",
-                    f"Approved by the integration engineer in the ERP Integrator.{f' Notes: {notes}' if notes else ''}",
-                )
+                await gh.mark_ready(pr.number)  # GitHub can't merge a draft
+                try:
+                    await gh.merge(
+                        pr.number,
+                        f"{request.partner_name} adapter (#{pr.number})",
+                        f"Approved by the integration engineer in the ERP Integrator.{f' Notes: {notes}' if notes else ''}",
+                        head_sha=tested.head_sha if tested else "",
+                    )
+                except Exception:
+                    await gh.mark_ready(pr.number, ready=False)  # refused: back to draft, as it was
+                    raise
                 await gh.comment(pr.issue_number, _release_comment(request, contract, pr, notes))
         except Exception as error:  # noqa: BLE001 - e.g. the ruleset refusing a red build: report, don't retry
             logger.exception("release failed")
             await ctx.yield_output(
-                f"**release**: GitHub didn't merge [#{pr.number}]({pr.url}): {error}\n\nThe PR stays open; "
-                "nothing reached `main`.\n\n"
+                f"**release**: GitHub refused to merge [#{pr.number}]({pr.url}): {_github_reason(error)}\n\n"
+                "The PR is back in draft; nothing reached `main`.\n\n"
             )
             return
         note = ReleaseNote(
@@ -1196,6 +1209,16 @@ class Release(Executor):
             "listed on the issue."
             + (f"\n\nApprover notes: _{notes}_" if notes else "")
         )
+
+
+def _github_reason(error: Exception) -> str:
+    """The useful part of a GitHub MCP error (the framework wraps it in a tuple repr)."""
+    text = " ".join(str(x) for x in getattr(error, "args", ()) if isinstance(x, str)) or str(error)
+    inner = getattr(error, "inner_exception", None) or error.__cause__
+    if inner is not None and str(inner) not in text:
+        text = f"{text} {inner}"
+    text = re.sub(r"\s*\[\]\s*$", "", text.strip())
+    return re.sub(r"\s+", " ", text)[:400]
 
 
 def _release_comment(request: OnboardingRequest, contract: ContractSpec, pr: PullRequestRef, notes: str) -> str:

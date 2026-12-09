@@ -288,6 +288,7 @@ class TestReport(BaseModel):
     checks: list[CheckResult]
     deviations: list[str]
     seconds: float = 0
+    head_sha: str = Field(default="", description="The commit CI tested; release merges only this commit.")
 
 
 class MergeApproved(BaseModel):

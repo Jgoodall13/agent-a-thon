@@ -184,6 +184,11 @@ class GitHub:
     async def check_runs(self, pr: int) -> list[CheckRun]:
         return _check_runs(await self.call("pull_request_read", method="get_check_runs", pullNumber=pr))
 
+    async def head_sha(self, pr: int) -> str:
+        """The PR's current head commit (check runs from the MCP server don't carry it)."""
+        result = await self.call("pull_request_read", method="get", pullNumber=pr)
+        return str(((result or {}).get("head") or {}).get("sha") or "") if isinstance(result, dict) else ""
+
     async def job_log_tail(self, job_id: int, lines: int = 400) -> str:
         result = await self.call("get_job_logs", job_id=job_id, return_content=True, tail_lines=lines)
         if isinstance(result, dict):
@@ -192,13 +197,16 @@ class GitHub:
 
     # ---- release
 
-    async def mark_ready(self, pr: int) -> None:
-        await self.call("update_pull_request", pullNumber=pr, draft=False)
+    async def mark_ready(self, pr: int, ready: bool = True) -> None:
+        await self.call("update_pull_request", pullNumber=pr, draft=not ready)
 
-    async def merge(self, pr: int, title: str, message: str) -> Any:
-        return await self.call(
-            "merge_pull_request", pullNumber=pr, merge_method="squash", commit_title=title, commit_message=message
-        )
+    async def merge(self, pr: int, title: str, message: str, head_sha: str = "") -> Any:
+        """Squash-merges. With head_sha, GitHub merges only that commit (the one CI tested and the
+        engineer approved) and refuses if the branch moved since."""
+        args = {"merge_method": "squash", "commit_title": title, "commit_message": message}
+        if head_sha:
+            args["expectedHeadSha"] = head_sha
+        return await self.call("merge_pull_request", pullNumber=pr, **args)
 
     async def comment(self, issue: int, body: str) -> None:
         await self.call("add_issue_comment", issue_number=issue, body=body)
@@ -227,6 +235,8 @@ class _StubTool:
         if name in ("issue_write", "create_pull_request"):
             kind = "issues" if name == "issue_write" else "pull"
             result: Any = {"url": f"https://github.com/{repo()}/{kind}/{uuid.uuid4().int % 900 + 100}"}
+        elif name == "pull_request_read" and args.get("method") == "get":
+            result = {"head": {"sha": "0" * 40}}
         elif name == "pull_request_read":
             result = {"check_runs": [
                 {"id": 1, "name": n, "status": "completed", "conclusion": "success", "output": {"title": "stub"}}
