@@ -98,6 +98,29 @@ Good material for "how it went from prototype to production-ready".
   - Side fix: the stopped run had left an old contract analysis in the fan-in, so the planner now uses the newest analysis of each kind.
 - **Intake stops cleanly on a non-request.** "hi" gets a friendly example in about 3 seconds, instead of fanning out to the analysts and failing with a confusing error.
 
+## Building and reviewing code (Phase 2, Dec 8)
+
+- **Template first, then the LLM.** Every adapter starts from the **CRONUS adapter template**: settings, partner authentication, problem details, idempotency, the per-order lock, the Business Central client with retries, and a fake Business Central. It's deterministic code with its own 23 tests and 86% coverage before any LLM-written line exists. Builders write only the per-operation modules (route, ERP logic, tests). That's how a real platform team works: the risky plumbing is written and reviewed once, not regenerated per partner.
+- **The template's own tests caught a bug in *our* code.** Following Business Central's `@odata.nextLink` passed an empty `params`, which makes httpx drop the link's query string, so paging looped forever. We found it before any agent ran. It's a good honesty beat: the test-first discipline applies to the people too.
+- **The fake Business Central speaks the live schema.** It's seeded with the exact field list `erp_analyst` read from CRONUS's Business Central, and it rejects anything else with the real API's own error ("Could not find a property named ..."). An invented field fails CI the same way it would fail in production. It also enforces etags and simulates `shipAndInvoice` exactly as the playbook describes.
+- **Static checks on generated code, never execution.** Paths, syntax (`ast.parse`), Business Central field names in the ERP modules (checked against the live list), and hard-coded secrets. The agent never runs the code; CI does.
+  - First run: the checks caught a builder that returned a truncated test file (`def_placeholder`), and the retry asks for only the broken file.
+  - We also tuned out a false positive (`etag` as a dict key): the standard now says "your own keys are snake_case, so every camelCase name is a Business Central field". The rule went into the knowledge base, so builders and reviewers follow the same thing the checker enforces.
+- **The review panel is a real group chat** (`GroupChatBuilder`): `security_reviewer`, `standards_reviewer` and `erp_reviewer`, plus the `author`, who fixes what they find.
+  - Deterministic speaker order via a selection function, not an LLM.
+  - Every turn is structured output (verdict and findings with file, issue, standard and blocking flag).
+  - It stops on unanimous approval, or after 3 review rounds.
+  - Round 1 of the first run caught real defects:
+    - the truncated test file;
+    - an etag taken from a list row instead of a fresh read;
+    - acknowledging an order that was never released;
+    - validation errors that bypassed idempotency, so a corrected retry could post twice.
+- **LLM reviewers don't converge on their own.** In the first run, rounds 2 and 3 drifted into gold-plating: 10,000-digit integers, `1e4` as a line number, decimal precision beyond what Business Central stores, and demands only a template change could meet. Verdict: REJECTED after 11 turns. The fix was the same thing you'd tell a human reviewer:
+  - an explicit blocking bar, with at most 3 blocking findings each;
+  - "never blocking" categories, including "template follow-up";
+  - rounds 2 and 3 are verification only.
+- **CI is the backstop, by design.** After review, the generated tests ran 120 passed, 1 failed (a 500 where the test expected 502), at 88% coverage. That one failure is what `test_monitor` exists for: CI deviations go back to the engineer.
+
 ## Numbers worth quoting
 
 Re-check these before recording; they vary a little from run to run.

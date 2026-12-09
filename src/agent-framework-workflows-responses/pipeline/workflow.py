@@ -11,6 +11,9 @@
 Patterns: sequential, fan-out/fan-in (twice), bounded group chat, human-in-the-loop (twice:
 escalation of plan gaps before the build, merge approval after CI).
 
+Builders write code on the CRONUS adapter template (pipeline/adapter.py); review_panel is a
+GroupChatBuilder group chat run inside its executor (pipeline/review.py).
+
 The escalation is conversational: the turn ends with the question and the engineer's next chat
 message comes back through intake (intake -> engineer_escalation edge, EngineerDecision). The merge
 gate is a request_info approval card.
@@ -39,7 +42,7 @@ from .nodes import (
 
 # Stable name: the hosting layer keys workflow checkpoints by it. Bump the suffix when the
 # graph changes shape so old checkpoints aren't restored into a different graph.
-WORKFLOW_NAME = "erp-integrator-v3"
+WORKFLOW_NAME = "erp-integrator-v4"  # v4 (2026-12-08): real builders and review panel
 WORKFLOW_DESCRIPTION = (
     "ERP Integrator: a partner's API contract in, a reviewed and tested Business Central "
     "integration out, approved by an engineer."
@@ -145,7 +148,7 @@ def build_pipeline_agent() -> WorkflowAgent:
             description=WORKFLOW_DESCRIPTION,
             start_executor=intake,
             # Nodes whose yield_output reaches the user: progress lines, the approval summary, the result.
-            output_from=[intake, contract_analyst, erp_analyst, planner, escalation, approval, release],
+            output_from=[intake, contract_analyst, erp_analyst, planner, escalation, *builders, panel, approval, release],
         )
         .add_fan_out_edges(intake, [contract_analyst, erp_analyst])
         # The engineer's reply to an escalation: intake sends an EngineerDecision, which only escalation handles.

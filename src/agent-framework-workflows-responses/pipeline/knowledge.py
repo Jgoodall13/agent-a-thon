@@ -107,6 +107,24 @@ class KnowledgeBase:
             self.chunks.setdefault(chunk.key, chunk)
         return chunks
 
+    async def prefetch(self, citations: list[str]) -> str:
+        """Retrieve the sections behind doc#section citations, for a prompt. Marks them as shown.
+
+        One query per citation ('integration standards: idempotency'), MAX_QUERIES per call.
+        Cheaper than letting the model search for sections the plan already names.
+        """
+        queries = [
+            f"{doc.removesuffix('.md').replace('-', ' ')}: {section.replace('-', ' ')}"
+            for doc, _, section in (c.partition("#") for c in dict.fromkeys(citations))
+            if section
+        ]
+        found: dict[str, Chunk] = {}
+        for i in range(0, len(queries), MAX_QUERIES):
+            found.update({c.key: c for c in await self.retrieve(queries[i : i + MAX_QUERIES])})
+        new = [c for c in found.values() if c.key not in self.shown]
+        self.shown.update(c.key for c in new)
+        return "\n\n".join(c.for_model() for c in new)
+
     @property
     def anchors(self) -> set[str]:
         return {a for chunk in self.chunks.values() for a in chunk.anchors}

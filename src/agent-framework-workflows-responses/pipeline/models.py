@@ -187,16 +187,28 @@ class EngineerDecision(BaseModel):
 
 
 class GeneratedFile(BaseModel):
-    path: str
-    summary: str
+    path: str = Field(description="Path relative to the partner folder, e.g. 'app/routes/acknowledge_order.py'.")
+    content: str = Field(description="The complete file, ready to commit. No placeholders.")
+
+
+class PackageCode(BaseModel):
+    """builder output (LLM): one work package's code."""
+
+    files: list[GeneratedFile]
+    citations: list[str] = Field(description="doc#section anchors the code follows, copied exactly.")
+    notes: list[str] = Field(
+        description="At most 5, one line each: decisions the reviewers and the engineer should know about."
+    )
 
 
 class CodeArtifact(BaseModel):
     package_id: str
     operation_ids: list[str]
     files: list[GeneratedFile]
-    tests: list[str]
+    tests: list[str] = Field(default_factory=list, description="Test function names.")
     citations: list[str]
+    notes: list[str] = Field(default_factory=list)
+    problems: list[str] = Field(default_factory=list, description="What the code checks found.")
 
 
 class CodeBatch(BaseModel):
@@ -206,11 +218,36 @@ class CodeBatch(BaseModel):
     artifacts: list[CodeArtifact]
 
 
+class ReviewFinding(BaseModel):
+    file: str = Field(description="Path of the file, as given.")
+    issue: str = Field(description="What's wrong and what the fix is, in one or two sentences.")
+    standard: str = Field(default="", description="The doc#section it breaks, if any, copied exactly.")
+    blocking: bool = Field(description="True if the code must not ship without the fix.")
+
+
+class ReviewerTurn(BaseModel):
+    """A reviewer's turn in the review panel (LLM)."""
+
+    verdict: Literal["APPROVED", "CHANGES_REQUESTED"] = Field(
+        description="APPROVED unless at least one finding is blocking."
+    )
+    findings: list[ReviewFinding] = Field(description="At most 5, most important first.")
+    summary: str = Field(description="One sentence.")
+
+
+class AuthorTurn(BaseModel):
+    """The author's turn in the review panel (LLM): fixes for the reviewers' blocking findings."""
+
+    files: list[GeneratedFile] = Field(description="Every file you changed, complete. Leave out unchanged files.")
+    replies: list[str] = Field(description="One line per blocking finding: how you fixed it, or why it's not a defect.")
+
+
 class ReviewNote(BaseModel):
     round: int
     reviewer: str
     verdict: Literal["APPROVED", "CHANGES_REQUESTED"]
     notes: str
+    findings: list[ReviewFinding] = Field(default_factory=list)
 
 
 class PanelVerdict(BaseModel):
@@ -220,6 +257,7 @@ class PanelVerdict(BaseModel):
     rounds: int
     transcript: list[ReviewNote]
     artifacts: list[CodeArtifact]
+    author_replies: list[str] = Field(default_factory=list)
 
 
 class PullRequestRef(BaseModel):
@@ -276,8 +314,12 @@ for _model in (
     BuildPlan,
     EngineerDecision,
     GeneratedFile,
+    PackageCode,
     CodeArtifact,
     CodeBatch,
+    ReviewFinding,
+    ReviewerTurn,
+    AuthorTurn,
     ReviewNote,
     PanelVerdict,
     PullRequestRef,

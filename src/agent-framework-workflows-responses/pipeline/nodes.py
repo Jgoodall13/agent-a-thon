@@ -6,16 +6,23 @@ with no model calls, and keeps its input/output model, so each one can be swappe
 real implementation on its own.
 """
 
+import json
 import logging
+import os
+import re
+import time
 import uuid
+from pathlib import Path
 from typing import Never
 
 from agent_framework import Agent, Content, Executor, Message, WorkflowContext, handler, response_handler
 
+from .adapter import allowed_paths, assemble_adapter, check_files, template_api
 from .bc_mcp import BusinessCentralAuthError, BusinessCentralConsentRequired, available_fields, business_central_tool
 from .clients import make_chat_client
 from .contracts import ContractNotFoundError, contract_operations, fetch_contract
 from .knowledge import KnowledgeBase, knowledge_base
+from .review import revised_artifacts, run_review
 from .models import (
     BuildPlan,
     CheckResult,
@@ -27,6 +34,7 @@ from .models import (
     GeneratedFile,
     MergeApproved,
     OnboardingRequest,
+    PackageCode,
     PanelVerdict,
     PlanGap,
     PullRequestRef,
@@ -41,6 +49,7 @@ logger = logging.getLogger(__name__)
 # Workflow-state keys (ctx.set_state is checkpointed with the workflow; executor attributes are not).
 STATE_REQUEST = "request"
 STATE_CONTRACT = "contract"
+STATE_CONTRACT_TEXT = "contract_text"  # the raw contract, for builders and the publisher
 STATE_ERP = "erp"
 STATE_PLAN = "plan"
 STATE_VERDICT = "verdict"
@@ -159,6 +168,7 @@ class ContractAnalyst(Executor):
                 spec.ambiguities.append(f"contract_analyst did not analyse: {', '.join(sorted(missing))}")
 
         ctx.set_state(STATE_CONTRACT, spec.model_dump(mode="json"))
+        ctx.set_state(STATE_CONTRACT_TEXT, contract)
         await ctx.yield_output(
             f"**contract_analyst**: {spec.title} v{spec.version} ({spec.direction}). "
             f"{len(spec.operations)} of {len(expected)} operations: "
@@ -555,14 +565,52 @@ def _escalation_summary(request: OnboardingRequest, plan: BuildPlan, blocking: l
     return "\n".join(lines)
 
 
-# --------------------------------------------------------------------------- fan-out: builders (stub)
+# --------------------------------------------------------------------------- fan-out: builders
+
+BUILDER_INSTRUCTIONS = """\
+You are a builder in CRONUS USA's ERP Integrator. You write one work package of a partner
+adapter: production Python 3.13 (FastAPI, Pydantic v2) and its pytest tests, on top of the
+CRONUS adapter template. A review panel and the integration engineer read your code, and CI
+runs it. You never run it, so write code you are sure is correct.
+
+Rules:
+- Write exactly the files listed for your package, complete and importable as they are. No
+  placeholders, no TODOs, no "...".
+- Follow the partner contract exactly: paths, methods, field names, required and nullable
+  fields, status codes and response bodies.
+- Business Central: use only the entities and fields in the ERP context, copied exactly from
+  available_fields. Never invent a field. Where Business Central has nothing for a partner
+  field, do what the package notes and the engineer's gap decisions say.
+- Use the template for authentication, problem details, idempotency, Business Central calls and
+  retries, and per-order locking. Don't reimplement or modify any of it.
+- In app/erp/ modules, every camelCase string must be a Business Central field or entity; name
+  your own dictionary keys in snake_case, or return Pydantic models or dataclasses.
+- Follow the package notes. Where a note asks for something the template already does, rely on
+  the template. The adapter runs as one replica: the template's idempotency store and per-order
+  lock are the concurrency controls. Don't build infrastructure (write journals, durable fences,
+  distributed locks, background reconciliation); where a note asks for it, do the part that
+  belongs in this code and say what's left in notes.
+- Simple, correct code a reviewer can verify beats clever code. Handle the contract's cases and
+  the standards' rules; don't defend against inputs no real partner sends.
+- Tests: use the conftest fixtures and the fake's seed data exactly as documented. Cover the
+  required scenarios from the testing standards that apply to your operation, plus the
+  contract's certification scenarios for it. Prove what was and wasn't written by asserting on
+  fake_bc.writes() or fake_bc.calls. Each test must pass against the fake as documented.
+- Keep each module focused, about 80 to 250 lines, with short docstrings that cite the standard
+  (doc#section) a rule comes from.
+- The relevant standards are in the prompt. Use search_standards only for something they don't
+  cover; you have at most 2 searches.
+- citations: the doc#section anchors your code follows, copied exactly from [cite: ...] markers.
+"""
+
+BUILDER_MAX_SEARCHES = 2
 
 
 class Builder(Executor):
-    """Builds its shard of the work packages (packages[shard_index::shard_count]).
+    """Builds its shard of the work packages (packages[shard_index::shard_count]): LLM-written code
+    on the CRONUS adapter template, then static checks in code (paths, syntax, ERP fields, secrets).
 
-    STUB. Real version (Phase 2): LLM writes the FastAPI route, the Business Central client
-    calls and pytest tests per package, grounded in the coding and testing standards.
+    Least privilege: the knowledge base and nothing else. No ERP, no GitHub, and it never runs code.
     """
 
     def __init__(self, id: str, *, shard_index: int, shard_count: int) -> None:
@@ -571,76 +619,230 @@ class Builder(Executor):
         self.shard_count = shard_count
 
     @handler
-    async def build(self, plan: BuildPlan, ctx: WorkflowContext[CodeBatch]) -> None:
-        root = f"partners/{plan.partner_slug}"
-        artifacts = [
-            CodeArtifact(
-                package_id=pkg.id,
-                operation_ids=pkg.operation_ids,
-                files=[
-                    GeneratedFile(path=f"{root}/app/routes/{op}.py", summary=f"FastAPI route for {op}")
-                    for op in pkg.operation_ids
-                ],
-                tests=[f"{root}/tests/test_{op}.py" for op in pkg.operation_ids],
-                citations=pkg.standards,
-            )
-            for pkg in plan.packages[self.shard_index :: self.shard_count]
-        ]
+    async def build(self, plan: BuildPlan, ctx: WorkflowContext[CodeBatch, str]) -> None:
+        packages = plan.packages[self.shard_index :: self.shard_count]
+        artifacts: list[CodeArtifact] = []
+        if packages:
+            contract = ContractSpec.model_validate(ctx.get_state(STATE_CONTRACT))
+            erp = ErpContext.model_validate(ctx.get_state(STATE_ERP))
+            contract_text = ctx.get_state(STATE_CONTRACT_TEXT) or ""
+            for pkg in packages:
+                started = time.monotonic()
+                try:
+                    artifact = await build_package(pkg, plan, contract, erp, contract_text, name=self.id)
+                except Exception as error:  # noqa: BLE001 - the panel and the engineer see the failure
+                    logger.exception("%s failed on %s", self.id, pkg.id)
+                    artifact = CodeArtifact(
+                        package_id=pkg.id,
+                        operation_ids=pkg.operation_ids,
+                        files=[],
+                        citations=[],
+                        problems=[f"The builder failed ({type(error).__name__}): {error}"],
+                    )
+                artifacts.append(artifact)
+                await ctx.yield_output(_builder_progress(self.id, artifact, time.monotonic() - started))
         await ctx.send_message(CodeBatch(worker_id=self.id, artifacts=artifacts))
 
 
-# --------------------------------------------------------------------------- group chat (stub)
+async def build_package(
+    pkg: WorkPackage, plan: BuildPlan, contract: ContractSpec, erp: ErpContext, contract_text: str, *, name: str
+) -> CodeArtifact:
+    operations = [op for op in contract.operations if op.operation_id in pkg.operation_ids]
+    mappings = [m for m in plan.mappings if m.operation_id in pkg.operation_ids]
+    used = {m.erp_entity for m in mappings if m.erp_entity}
+    entities = [e for e in erp.entities if e.entity in used] or erp.entities
+    wanted = sorted(allowed_paths(pkg.operation_ids))
+    decisions = [
+        f"- {g.description} Decision: {g.decision or 'none recorded'}. Recommendation was: {g.recommendation}"
+        for g in plan.gaps
+    ]
+    async with knowledge_base() as kb:
+        standards = await kb.prefetch(pkg.standards)
+        agent = Agent(
+            client=make_chat_client(),
+            instructions=BUILDER_INSTRUCTIONS,
+            name=name,
+            tools=[kb.search_tool(max_calls=BUILDER_MAX_SEARCHES)],
+        )
+        prompt = (
+            f"Partner: {plan.partner_slug}. Your package: {pkg.id}, operations {', '.join(pkg.operation_ids)}.\n"
+            f"{pkg.summary}\n\nWrite exactly these files: {', '.join(wanted)}.\n\n"
+            "Package notes from the plan:\n" + "\n".join(f"- {n}" for n in pkg.notes) + "\n\n"
+            + ("Gaps and the engineer's decisions:\n" + "\n".join(decisions) + "\n\n" if decisions else "")
+            + f"{template_api(contract_text)}\n"
+            f"Contract operations (contract_analyst):\n```json\n"
+            f"{json.dumps([op.model_dump(mode='json') for op in operations], indent=1)}\n```\n\n"
+            f"Field mappings (integration_planner):\n```json\n"
+            f"{json.dumps([m.model_dump(mode='json') for m in mappings], indent=1)}\n```\n\n"
+            "Business Central entities (erp_analyst; available_fields is the complete live list):\n```json\n"
+            f"{json.dumps([e.model_dump(mode='json') for e in entities], indent=1)}\n```\n\n"
+            f"The partner's contract:\n```yaml\n{contract_text}\n```\n\n"
+            f"Standards for this package (from the knowledge base):\n{standards}"
+        )
+        code: PackageCode = (await agent.run(prompt, options={"response_format": PackageCode})).value
+        files = _normalise_files(code.files, plan.partner_slug)
+        problems = check_files(files, pkg.operation_ids, erp)
+        if problems:  # one corrective retry for the files with problems, then the panel sees what's left
+            broken = sorted({p.split(":", 1)[0] for p in problems})
+            retry = (
+                f"{prompt}\n\nYou already answered. The code checks found these problems in your answer:\n"
+                + "\n".join(f"- {p}" for p in problems)
+                + f"\n\nReturn only these files, complete and fixed: {', '.join(broken)}. Your other files, unchanged:\n\n"
+                + "\n\n".join(f"=== {p}\n{t}" for p, t in sorted(files.items()) if p not in broken)
+            )
+            fixed: PackageCode = (await agent.run(retry, options={"response_format": PackageCode})).value
+            files.update({p: t for p, t in _normalise_files(fixed.files, plan.partner_slug).items() if p in broken})
+            code.citations += fixed.citations
+            problems = check_files(files, pkg.operation_ids, erp)
+        grounded, ungrounded = kb.check([c for c in code.citations if c not in pkg.standards])
+        citations = list(dict.fromkeys([c for c in code.citations if c in pkg.standards] + grounded))
+        if ungrounded:
+            logger.info("%s: dropped citations not in retrieved text: %s", name, ungrounded)
+    return CodeArtifact(
+        package_id=pkg.id,
+        operation_ids=pkg.operation_ids,
+        files=[GeneratedFile(path=p, content=t) for p, t in sorted(files.items())],
+        tests=_test_names(files),
+        citations=citations,
+        notes=code.notes[:5],
+        problems=problems,
+    )
 
-REVIEWERS = ("security", "standards", "erp_expert")
-MAX_REVIEW_ROUNDS = 3
+
+def _normalise_files(files: list[GeneratedFile], partner_slug: str) -> dict[str, str]:
+    """path -> content, with paths relative to the partner folder."""
+    prefix = f"partners/{partner_slug}/"
+    return {f.path.strip().lstrip("./").removeprefix(prefix): f.content for f in files}
+
+
+def _test_names(files: dict[str, str]) -> list[str]:
+    return [m for path, text in files.items() if path.startswith("tests/") for m in re.findall(r"^def (test_\w+)", text, re.M)]
+
+
+def _builder_progress(worker: str, artifact: CodeArtifact, seconds: float) -> str:
+    lines = sum(f.content.count("\n") + 1 for f in artifact.files)
+    checks = (
+        "code checks passed"
+        if not artifact.problems
+        else f"{len(artifact.problems)} code-check problem(s) for the panel: {artifact.problems[0]}"
+    )
+    return (
+        f"**{worker}**: {', '.join(f'`{o}`' for o in artifact.operation_ids)}: {len(artifact.files)} files, "
+        f"{lines} lines, {len(artifact.tests)} tests, {len(artifact.citations)} standards cited; {checks} "
+        f"({seconds:.0f}s).\n\n"
+    )
+
+
+# --------------------------------------------------------------------------- group chat: review panel
 
 
 class ReviewPanel(Executor):
-    """Fan-in of all builders -> bounded review among reviewer agents.
+    """Fan-in of all builders -> review_panel group chat (pipeline/review.py: GroupChatBuilder with
+    security, standards and ERP reviewers plus the author; deterministic speaker order; unanimous
+    approval or at most 3 review rounds). Then the static checks run again on the revised code.
 
-    STUB. Real version (Phase 2): GroupChatBuilder with an author plus these reviewers,
-    deterministic speaker order, unanimous APPROVED to finish, at most MAX_REVIEW_ROUNDS.
+    The panel's verdict doesn't stop the run: the draft PR and the engineer's merge approval
+    show it, and only the engineer merges.
     """
 
     @handler
-    async def review(self, batches: list[CodeBatch], ctx: WorkflowContext[PanelVerdict]) -> None:
-        artifacts = sorted((a for b in batches for a in b.artifacts), key=lambda a: a.package_id)
-        transcript: list[ReviewNote] = []
-        verdict = "REJECTED"
-        for round_no in range(1, MAX_REVIEW_ROUNDS + 1):
-            notes = [self._turn(r, round_no) for r in REVIEWERS]
-            transcript.extend(notes)
-            if all(n.verdict == "APPROVED" for n in notes):
-                verdict = "APPROVED"
-                break
-        result = PanelVerdict(verdict=verdict, rounds=round_no, transcript=transcript, artifacts=artifacts)
+    async def review(self, batches: list[CodeBatch], ctx: WorkflowContext[PanelVerdict, str]) -> None:
+        latest = {b.worker_id: b for b in batches}  # newest batch per builder
+        artifacts = sorted((a for b in latest.values() for a in b.artifacts), key=lambda a: a.package_id)
+        if not any(a.files for a in artifacts):
+            await ctx.yield_output("**review_panel**: stopped. The builders produced no code to review.\n\n")
+            return
+        plan = BuildPlan.model_validate(ctx.get_state(STATE_PLAN))
+        erp = ErpContext.model_validate(ctx.get_state(STATE_ERP))
+        contract_text = ctx.get_state(STATE_CONTRACT_TEXT) or ""
+        notes = [f"Gap: {g.description} Engineer's decision: {g.decision or 'none'}" for g in plan.gaps]
+        notes += [f"{a.package_id} builder: {n}" for a in artifacts for n in a.notes]
+        anchors = list(dict.fromkeys([c for p in plan.packages for c in p.standards] + [c for a in artifacts for c in a.citations]))
+        started = time.monotonic()
+        try:
+            async with knowledge_base() as kb:
+                standards = await kb.prefetch(anchors)
+            outcome = await run_review(artifacts, contract_text=contract_text, erp=erp, standards=standards, notes=notes)
+        except Exception as error:  # noqa: BLE001 - stop visibly; never publish unreviewed code
+            logger.exception("review_panel failed")
+            await ctx.yield_output(f"**review_panel**: stopped ({type(error).__name__}): {error}\n\n")
+            return
+        reviewed = revised_artifacts(artifacts, outcome.files, erp)
+        result = PanelVerdict(
+            verdict=outcome.verdict,
+            rounds=outcome.rounds,
+            transcript=outcome.transcript,
+            artifacts=reviewed,
+            author_replies=outcome.author_replies,
+        )
         ctx.set_state(STATE_VERDICT, result.model_dump(mode="json"))
+        await ctx.yield_output(_panel_progress(result, artifacts, time.monotonic() - started))
         await ctx.send_message(result)
 
-    @staticmethod
-    def _turn(reviewer: str, round_no: int) -> ReviewNote:
-        if reviewer == "erp_expert" and round_no == 1:  # stub script: one realistic catch, then sign-off
-            return ReviewNote(
-                round=round_no,
-                reviewer=reviewer,
-                verdict="CHANGES_REQUESTED",
-                notes="acknowledgeOrder overwrites externalDocumentNumber unconditionally; it must return 409 "
-                "when the field already holds a different value (bc-api-playbook.md#external-document-no).",
-            )
-        return ReviewNote(round=round_no, reviewer=reviewer, verdict="APPROVED", notes="Looks good.")
+
+def _panel_progress(result: PanelVerdict, before: list[CodeArtifact], seconds: float) -> str:
+    lines = [
+        f"**review_panel** (group chat: security, standards and ERP reviewers, plus the author): "
+        f"**{result.verdict}** after {result.rounds} round(s), {len(result.transcript)} reviews ({seconds:.0f}s)."
+    ]
+    original = {f.path: f.content for a in before for f in a.files}
+    for round_no in range(1, result.rounds + 1):
+        notes = [n for n in result.transcript if n.round == round_no]
+        parts = []
+        for n in notes:
+            blocking = [f for f in n.findings if f.blocking]
+            if n.verdict == "APPROVED":
+                parts.append(f"`{n.reviewer}` approved")
+            else:
+                first = blocking[0] if blocking else None
+                parts.append(
+                    f"`{n.reviewer}` {len(blocking)} blocking"
+                    + (f" (e.g. {first.file}: {first.issue[:160]}{'...' if len(first.issue) > 160 else ''})" if first else "")
+                )
+        lines.append(f"- Round {round_no}: " + "; ".join(parts) + ".")
+    changed = [f.path for a in result.artifacts for f in a.files if original.get(f.path) != f.content]
+    if changed:
+        lines.append(f"- The author revised {len(changed)} file(s): {', '.join(f'`{p}`' for p in changed)}.")
+    problems = [p for a in result.artifacts for p in a.problems]
+    lines.append(
+        "- Code checks on the reviewed code: "
+        + ("passed." if not problems else f"{len(problems)} problem(s): {'; '.join(problems[:3])}")
+    )
+    return "\n".join(lines) + "\n\n"
 
 
 # --------------------------------------------------------------------------- ship loop (stubs)
 
 STUB_REPO = "cronus-usa-demo/cronus-integrations"
+WORKFLOW_FOR_RECORDS = "erp-integrator"  # recorded in integration.yaml
 
 
 class Publisher(Executor):
-    """Opens the draft PR. STUB (Phase 3: GitHub MCP via the toolbox)."""
+    """Assembles the pull request (template + reviewed code + integration.yaml + README + CI) and
+    opens it as a draft. The GitHub part is a STUB (Phase 3: GitHub MCP via the toolbox).
+
+    Local dev only: with ERP_INTEGRATOR_OUTPUT_DIR set, the PR's files are also written there, so
+    an engineer can read them and run the tests before GitHub is wired. The agent never runs them.
+    """
 
     @handler
     async def publish(self, verdict: PanelVerdict, ctx: WorkflowContext[PullRequestRef]) -> None:
         plan = BuildPlan.model_validate(ctx.get_state(STATE_PLAN))
+        files = assemble_adapter(
+            request=OnboardingRequest.model_validate(ctx.get_state(STATE_REQUEST)),
+            contract=ContractSpec.model_validate(ctx.get_state(STATE_CONTRACT)),
+            contract_text=ctx.get_state(STATE_CONTRACT_TEXT) or "",
+            erp=ErpContext.model_validate(ctx.get_state(STATE_ERP)),
+            plan=plan,
+            verdict=verdict,
+            workflow=WORKFLOW_FOR_RECORDS,
+        )
+        if out := os.environ.get("ERP_INTEGRATOR_OUTPUT_DIR"):
+            for path, text in files.items():
+                target = Path(out) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8")
+            logger.info("publisher: wrote %d files to %s", len(files), out)
         pr = PullRequestRef(
             repo=STUB_REPO,
             number=1,
@@ -745,12 +947,24 @@ def _approval_summary(ctx: WorkflowContext, report: TestReport) -> str:
     if plan.open_questions:
         lines += ["", "**Open questions:**"]
         lines += [f"- {q}" for q in plan.open_questions]
+    files = [f for a in verdict.artifacts for f in a.files]
+    line_count = sum(f.content.count("\n") + 1 for f in files)
+    test_count = sum(len(a.tests) for a in verdict.artifacts)
     lines += [
         "",
-        f"**Build** _(stub)_: {len(verdict.artifacts)} package(s); review panel {verdict.verdict} "
-        f"after {verdict.rounds} round(s).",
+        f"**Build**: {len(verdict.artifacts)} package(s), {len(files)} files, {line_count} lines, {test_count} tests, "
+        f"on the CRONUS adapter template. Review panel **{verdict.verdict}** after {verdict.rounds} round(s).",
     ]
-    lines += [f"- R{n.round} `{n.reviewer}`: {n.notes}" for n in verdict.transcript if n.verdict != "APPROVED"]
+    blocking = [(n, f) for n in verdict.transcript for f in n.findings if f.blocking]
+    lines += [
+        f"- R{n.round} `{n.reviewer}` caught: `{f.file}`: {f.issue}" + (f" _({f.standard})_" if f.standard else "")
+        for n, f in blocking[:8]
+    ]
+    if len(blocking) > 8:
+        lines.append(f"- ...and {len(blocking) - 8} more blocking finding(s), all in the PR's review notes.")
+    problems = [p for a in verdict.artifacts for p in a.problems]
+    if problems:
+        lines += ["", "**Code checks still failing:**"] + [f"- {p}" for p in problems]
     lines += [
         "",
         f"**Pull request** _(stub)_: {pr.url} (draft). CI {report.status}: "

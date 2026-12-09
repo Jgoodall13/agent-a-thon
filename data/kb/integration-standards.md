@@ -8,20 +8,26 @@ These standards cover the integration adapters CRONUS USA hosts for partners: sm
 
 ## Project layout
 
-One folder per partner, named with the partner's kebab-case slug:
+One folder per partner, named with the partner's kebab-case slug. Every adapter starts from the **CRONUS adapter template**, which provides the shared plumbing; an adapter adds one route module, one ERP module and one test module per contract operation.
 
 ```
 partners/<partner-slug>/
   contract/<partner-slug>.openapi.yaml   the partner's contract, unmodified
-  app/main.py                            FastAPI app and routes
-  app/bc_client.py                       the only module that calls Business Central
-  app/models.py                          Pydantic models for the partner's payloads
-  app/auth.py                            partner authentication
-  app/settings.py                        configuration from environment variables
-  tests/                                 pytest suites (see testing-standards.md)
+  app/main.py                            app factory; includes every router in app/routes/ (template)
+  app/routes/<operation>.py              one per contract operation: its Pydantic models and route
+  app/erp/<operation>.py                 that operation's Business Central logic
+  app/bc_client.py                       the only module that sends HTTP to Business Central (template)
+  app/bc_fake.py                         the in-memory Business Central for tests (template)
+  app/auth.py, app/errors.py             partner authentication and problem details (template)
+  app/idempotency.py, app/locks.py       idempotency store and per-order lock (template)
+  app/settings.py                        configuration from environment variables (template)
+  tests/conftest.py                      shared fixtures (template)
+  tests/test_<operation>.py              one per contract operation (see testing-standards.md)
   integration.yaml                       field mappings, gaps, decisions, owner
   README.md                              endpoints, auth, how the partner tests
 ```
+
+Template modules are changed in the template, for every partner, never in one adapter.
 
 Routes, request and response models must match the partner contract exactly: same paths, same field names, same status codes.
 
@@ -29,7 +35,7 @@ Routes, request and response models must match the partner contract exactly: sam
 
 - Python: `snake_case` for modules, functions and variables; `PascalCase` for classes.
 - Pydantic models use the partner's field names as aliases (`Field(alias="fabrikamOrderId")`) so the wire format stays exact.
-- Business Central field names appear only in `bc_client.py`.
+- Business Central entity and field names appear only in `app/erp/` and `app/bc_client.py`. Route modules use the partner's names only. In `app/erp/` modules, keep your own dictionary keys in `snake_case`, so every `camelCase` name is a Business Central field.
 
 ## Idempotency
 
