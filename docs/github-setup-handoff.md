@@ -2,6 +2,8 @@
 
 What `publisher`, `test_monitor` and `release` need. **Jacob does steps 1 to 5 in the browser; Claude Code does the rest.** About 20 minutes.
 
+**Status: done (2026-12-09).** `tb-github-write` is v1; the ship loop is verified live (see CLAUDE.md, Phase 3).
+
 **The design:**
 - The agent writes to GitHub only through a Foundry toolbox, `tb-github-write`, so the GitHub token never enters the container.
 - Only `publisher` and `release` get that toolbox.
@@ -26,7 +28,8 @@ The agent opens an onboarding issue and a PR that closes it, and the board follo
 ## 3. Protect `main`
 
 **Settings → Rules → Rulesets → New branch ruleset** for `main`:
-- Require a pull request before merging.
+- Require a pull request before merging, with **Required approvals 0**. The agent's token is yours, and GitHub won't let you approve your own PR, so 1 or more blocks every merge. Your approval in the agent's chat is the human gate.
+- Leave **Require deployments to succeed** off (there are no deployment environments).
 - Require status checks to pass: `pytest` and `gitleaks`. They appear after the first CI run; add them then.
 - Block force pushes.
 
@@ -57,7 +60,8 @@ In the Foundry project, the same way as `tb-erp-readonly`:
    - URL: `https://api.githubcopilot.com/mcp/`
    - Header `Authorization`: `Bearer <the token>`
    - Header `X-MCP-Toolsets`: `repos,pull_requests,actions,issues`
-2. Create toolbox **`tb-github-write`** with that connection. Turn **Tool search off** (as with `tb-erp-readonly` v2), so the tools are listed by name and the code's allowlist applies.
+   - **No quote marks anywhere, and exactly one space after `Bearer`.** A quoted key fails with `Failed to add header '"Authorization"'`; two spaces fail with "Authorization header is badly formatted" (both hit on 2026-12-09).
+2. Create a **new** toolbox **`tb-github-write`** with only that connection (not `tb-erp-readonly`: one toolbox per permission tier). Turn **Tool search off** (as with `tb-erp-readonly` v2), so the tools are listed by name and the code's allowlist applies.
 3. Tell Claude Code the toolbox version number.
 
 ## 6. Then Claude Code

@@ -148,7 +148,10 @@ def build_pipeline_agent() -> WorkflowAgent:
             description=WORKFLOW_DESCRIPTION,
             start_executor=intake,
             # Nodes whose yield_output reaches the user: progress lines, the approval summary, the result.
-            output_from=[intake, contract_analyst, erp_analyst, planner, escalation, *builders, panel, approval, release],
+            output_from=[
+                intake, contract_analyst, erp_analyst, planner, escalation, *builders, panel,
+                publisher, test_monitor, approval, release,
+            ],
         )
         .add_fan_out_edges(intake, [contract_analyst, erp_analyst])
         # The engineer's reply to an escalation: intake sends an EngineerDecision, which only escalation handles.

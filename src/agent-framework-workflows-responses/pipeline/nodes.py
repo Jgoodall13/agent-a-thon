@@ -962,7 +962,9 @@ def _pr_body(request: OnboardingRequest, plan: BuildPlan, verdict: PanelVerdict,
 
 
 _LOG_TIME = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z\s?")
-_FAILURE_LINE = re.compile(r"^(FAILED |ERROR |E\s{2,}|.*Required test coverage.*not reached|.*leaks? found|.*WRN leaks)")
+# pytest's summary lines are "FAILED tests/x.py::name" / "ERROR tests/x.py::name"; captured log lines
+# ("ERROR    adapter.errors:errors.py:87 ...") are not failures.
+_FAILURE_LINE = re.compile(r"^((FAILED|ERROR) \S+::|E\s{2,}|.*Required test coverage.*not reached|.*leaks? found|.*WRN leaks)")
 
 
 def _failure_lines(log: str, limit: int = 8) -> list[str]:
