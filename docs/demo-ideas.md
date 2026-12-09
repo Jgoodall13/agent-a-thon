@@ -165,7 +165,7 @@ Re-check these before recording; they vary a little from run to run.
 | Review panel on planted logic defects | 4/4 blocked in one round (PII logging: security_reviewer alone) |
 | Static gate on planted defects | 7/7 caught (was 83% before the evals found the regex hole), reviewed code passes |
 | Foundry evaluators (run 3) | relevance, coherence, intent resolution 6/6 (means 4.5, 4.5, 4.17); groundedness 5/6; violence and indirect attack 6/6 safe; task adherence 2/6; tool call accuracy 1/3 |
-| Most expensive agent / slowest tool (App Insights) | erp_analyst, about 56k input tokens per run / `bc_actions_search`, p95 22 s |
+| Tokens per full run / where they go (App Insights, v7-v8) | about 680k input + 67k output; review panel 68% of input (about 130k per reviewer); slowest tool `bc_actions_search`, p95 22 s |
 
 ## Moments to show on screen
 
@@ -200,7 +200,7 @@ Re-check these before recording; they vary a little from run to run.
   - Fabrikam scored 5/5. On Contoso and Tailspin, erp_analyst *searched* for an entity (the Atlanta location, posted shipment lines) but never *described* its schema, so it couldn't verify those fields.
   - Next step: a deterministic check that every entity used was described.
 - **Observability shows where to optimise** (App Insights, hosted runs; queries in `docs/observability.md`).
-  - erp_analyst uses about 56k input tokens per run, the most of any agent, because Business Central's schema descriptions are large.
+  - The review panel is 68% of a full run's input tokens (about 680k): each reviewer re-reads all the code, the contract and the standards every round. erp_analyst is the most expensive analysis agent, at about 61k per run.
   - `bc_actions_search` has a p95 of 22 s, the slowest tool.
   - The review panel has a p95 of about 214 s, the slowest node.
   - Business metrics (escalated, review rounds, CI status, invented fields dropped, approval wait) are now attributes on each node's span.

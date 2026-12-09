@@ -83,7 +83,8 @@ dependencies
 
 ## What it has told us so far (hosted runs, versions 3 to 9)
 
-- **`erp_analyst` is the most expensive agent.** About 500k input tokens over 9 runs, roughly 56k per run, more than any reviewer. Business Central's action descriptions are large, and each one is a tool result the model re-reads. Next lever: cache `bc_actions_describe` per entity, or describe only the entities the playbook names.
+- **The review panel is most of the cost.** Over the two full runs on the current graph (versions 7 and 8), a run used about 680k input and 67k output tokens. The three reviewers and the author account for 68% of the input: each reviewer reads the whole code, contract, live field list and standards in every round, about 130k input tokens per reviewer per run. Most of it is a cached prefix: in one reviewer call, 29.5k of 30k input tokens were cache writes. Next lever: give each reviewer only the files in its area, or only the changed files after round 1.
+- **`erp_analyst` is the most expensive analysis agent** (about 61k input tokens per run). Business Central's action descriptions are large tool results the model re-reads. Next lever: cache `bc_actions_describe` per entity, or describe only the entities the playbook names.
 - **`bc_actions_search` is the slowest tool** (p95 22 s, against about 4 s for `describe`). The playbook already names the entities, so the search can be skipped for known ones.
 - **The review panel is the slowest node** (p95 about 214 s): 3 reviewers plus the author, for up to 3 rounds. Rounds and verdicts per run are now attributes, so we can see whether the blocking bar in the reviewer prompts actually converges.
 - **Tool failures are rare and visible.** 1 failed `bc_actions_describe` in 57 calls: the intermittent Business Central connection that `bc_mcp.py` retries.
