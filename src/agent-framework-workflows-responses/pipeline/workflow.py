@@ -42,6 +42,11 @@ WORKFLOW_DESCRIPTION = (
 BUILDERS = 3
 logger = logging.getLogger(__name__)
 
+STALE_APPROVAL_NOTE = (
+    "That approval was for a step that's already done, so nothing changed. The run is now waiting on "
+    "{names}. To answer it, reply **approve** in the chat (or **reject** with notes).\n\n"
+)
+
 APPROVE_WORDS = {"approve", "approved", "yes", "y", "lgtm", "ship it", "go", "send it"}
 
 
@@ -68,6 +73,14 @@ class ChatFriendlyWorkflowAgent(WorkflowAgent):
             yield event
         if self._resurface_pending:  # the turn was only a stale approval: show what is really pending again
             pending = await self.workflow._runner_context.get_pending_request_info_events()
+            names = ", ".join(
+                f"`{e.data.function_call.name}`" for e in pending.values() if isinstance(e.data, Content) and e.data.function_call
+            )
+            yield WorkflowEvent(
+                "output",
+                STALE_APPROVAL_NOTE.format(names=names or "the next step"),
+                executor_id="engineer_escalation",
+            )
             for event in pending.values():
                 yield event
 
