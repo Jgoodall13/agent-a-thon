@@ -20,6 +20,7 @@ The guidelines ask for a design; a working, deployed agent is our edge. Checklis
 - [ ] **Governance and reliability**: consistent outputs (structured outputs, bounded loops), safe behaviour (least privilege per node, read-only ERP access, HITL gate, secret scanning), maintainability, grounding through RAG and tools.
 - [ ] **End-to-end workflow**: the sequence, what's passed between agents, tool calls and retrieval, the final output, and how it's deployed, monitored, evaluated and improved.
 - **Record the demo as soon as the happy path runs end to end**, so a live failure on presentation day can't sink us.
+- **Demo talking points: [docs/demo-ideas.md](docs/demo-ideas.md).** Add an entry (we did X, because Y, and got Z) whenever something demo-worthy happens: a design decision, a bug fixed, a number.
 - Video material to keep collecting as we go: the prototype-to-production story (template → gpt-6.2-sol Responses bug → agent-identity RBAC → stubbed graph → pivot to ERP Integrator → Business Central in the same tenant → MAF 1.26 + `GroupChatBuilder` → real nodes), with screenshots.
 
 ## Roles
