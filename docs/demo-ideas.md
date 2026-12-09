@@ -126,6 +126,7 @@ Good material for "how it went from prototype to production-ready".
   - **standards:** a 412 halfway through staging could leave a partial `shipQuantity` behind.
 - **We told the builders "simple, correct code beats clever code".** Builder output got smaller (1,545 lines, 45 tests), all three packages passed the static checks first time, and the generated tests ran **114 passed, 0 failed, 92% coverage before any review**. The first run had 6 failures before review.
 - **The author says what it can't fix.** Its replies flag production blockers honestly: "Still a production blocker: the template exposes no durable shipment-ID claim ... add that capability to the shared template before go-live." That's a template follow-up for the engineer, not something hidden.
+- **A five-minute turn, streamed live, hosted.** The decision turn runs builders and a 9-turn group chat in one request: 284 s on the hosted agent, no timeout. The panel reports each turn as it happens (from the group chat's termination hook), so the chat shows the reviewers working instead of a silent spinner. That's observability for the user, not just for us.
 - **CI is the backstop, by design.** After review, the approved code ran **129 passed, 1 failed, 93% coverage**. The one failure was in rollback code the reviewers asked for in round 2. That's what `test_monitor` exists for: a CI deviation goes back to the engineer. (The first run's reviewed code: 120 passed, 1 failed, 88%.)
 
 ## Numbers worth quoting
@@ -143,6 +144,7 @@ Re-check these before recording; they vary a little from run to run.
 | Live Business Central MCP calls | 7–8 |
 | Real gaps | 1 (carrier and per-package tracking), escalated |
 | Turn 2, decision → reviewed code (local, Dec 8) | builders about 2.3 min in parallel, review panel about 4 min |
+| Hosted, v7 (Dec 9), three turns | request → escalation 1 m 57 s; decision → panel APPROVED → merge card 4 m 44 s (builders about 70 s, panel 207 s); merge 9 s |
 | Generated code per onboarding | about 1,500–2,000 lines and 45+ tests on top of the template (PR: 27 files) |
 | Builder code, first try | 114/114 tests pass, 92% coverage, all static checks pass |
 | Review panel | 3 reviewers + author, 3 rounds, 9 blocking findings in round 1 |
