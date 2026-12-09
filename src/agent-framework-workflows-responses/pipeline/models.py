@@ -177,6 +177,12 @@ class BuildPlan(BaseModel):
     )
 
 
+class EngineerDecision(BaseModel):
+    """The engineer's chat reply to an escalation: intake routes it to engineer_escalation."""
+
+    text: str
+
+
 # --------------------------------------------------------------------------- builders, review, ship loop
 
 
@@ -268,6 +274,7 @@ for _model in (
     WorkPackage,
     PlanGap,
     BuildPlan,
+    EngineerDecision,
     GeneratedFile,
     CodeArtifact,
     CodeBatch,

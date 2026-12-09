@@ -22,6 +22,7 @@ from .models import (
     CodeArtifact,
     CodeBatch,
     ContractSpec,
+    EngineerDecision,
     ErpContext,
     GeneratedFile,
     MergeApproved,
@@ -46,6 +47,9 @@ STATE_VERDICT = "verdict"
 STATE_PR = "pull_request"
 STATE_TESTS = "tests"
 STATE_RETRY = "retry_request"  # a request stopped on something the user can fix (sign-in); "continue" resumes it
+STATE_AWAITING_ENGINEER = "awaiting_engineer"  # the plan is waiting on the engineer's chat reply
+
+APPROVE_WORDS = {"approve", "approved", "yes", "y", "lgtm", "ship it", "go", "send it"}
 
 
 def _last_user_text(messages: list[Message]) -> str:
@@ -81,8 +85,13 @@ class Intake(Executor):
     """Free-text onboarding request -> OnboardingRequest (LLM, structured output)."""
 
     @handler
-    async def from_chat(self, messages: list[Message], ctx: WorkflowContext[OnboardingRequest, str]) -> None:
+    async def from_chat(
+        self, messages: list[Message], ctx: WorkflowContext[OnboardingRequest | EngineerDecision, str]
+    ) -> None:
         text = _last_user_text(messages)
+        if ctx.get_state(STATE_AWAITING_ENGINEER):  # this turn is the engineer's answer to an escalation
+            await ctx.send_message(EngineerDecision(text=text))
+            return
         agent = Agent(client=make_chat_client(), instructions=INTAKE_INSTRUCTIONS, name="intake")
         response = await agent.run(text, options={"response_format": OnboardingRequest})
         request = response.value.model_copy(update={"raw_text": text})
@@ -476,6 +485,12 @@ class EngineerEscalation(Executor):
 
     The engineer's reply: approve = take the recommendations; stop = halt; anything else is
     their own decision, recorded on every blocking gap, and the build continues with it.
+
+    A conversational gate: the turn ends with the question, the plan waits in checkpointed workflow
+    state, and intake routes the engineer's next message here. That's because an engineer decision
+    is free text, and the Foundry playground both locks the chat box while an approval card is
+    open and mishandles a second card in one conversation. The merge gate (human_approval) stays
+    a request_info approval card.
     """
 
     @handler
@@ -487,37 +502,27 @@ class EngineerEscalation(Executor):
 
         request = OnboardingRequest.model_validate(ctx.get_state(STATE_REQUEST))
         await ctx.yield_output(_escalation_summary(request, plan, blocking))
-        request_id = f"escalation-{uuid.uuid4().hex[:12]}"
-        call = Content.from_function_call(
-            call_id=request_id,
-            id=request_id,
-            name="resolve_plan_gaps",
-            arguments={"partner": request.partner_name, "gaps": [g.description for g in blocking]},
-        )
-        await ctx.request_info(
-            Content.from_function_approval_request(id=request_id, function_call=call), Content, request_id=request_id
-        )
+        ctx.set_state(STATE_AWAITING_ENGINEER, True)
 
-    @response_handler
-    async def on_decision(
-        self, original_request: Content, response: Content, ctx: WorkflowContext[BuildPlan, str]
-    ) -> None:
-        notes = ((response.additional_properties or {}).get("notes") or "").strip()
-        if not response.approved and (not notes or notes.lower().strip(" .!") in STOP_WORDS):
+    @handler
+    async def on_reply(self, reply: EngineerDecision, ctx: WorkflowContext[BuildPlan, str]) -> None:
+        ctx.set_state(STATE_AWAITING_ENGINEER, None)
+        text = reply.text.strip()
+        word = text.lower().strip(" .!")
+        if not text or word in STOP_WORDS:
             await ctx.yield_output(
                 "**Build stopped.** The plan goes back to the integration engineer; the board card stays in "
-                "*Needs Engineer*."
+                "*Needs Engineer*.\n\n"
             )
             return
 
+        approved = word in APPROVE_WORDS
         plan = BuildPlan.model_validate(ctx.get_state(STATE_PLAN))
         for gap in plan.gaps:
             if gap.blocking:
-                gap.decision = (
-                    f"Engineer accepted the recommendation: {gap.recommendation}" if response.approved else notes
-                )
+                gap.decision = f"Engineer accepted the recommendation: {gap.recommendation}" if approved else text
         ctx.set_state(STATE_PLAN, plan.model_dump(mode="json"))
-        decided = "accepted the recommendation." if response.approved else f"decided: _{notes}_"
+        decided = "accepted the recommendation." if approved else f"decided: _{text}_"
         await ctx.yield_output(f"**engineer_escalation**: the engineer {decided} Building now.\n\n")
         await ctx.send_message(plan)
 

@@ -10,6 +10,10 @@
 
 Patterns: sequential, fan-out/fan-in (twice), bounded group chat, human-in-the-loop (twice:
 escalation of plan gaps before the build, merge approval after CI).
+
+The escalation is conversational: the turn ends with the question and the engineer's next chat
+message comes back through intake (intake -> engineer_escalation edge, EngineerDecision). The merge
+gate is a request_info approval card.
 """
 
 import logging
@@ -19,6 +23,7 @@ from typing import Any
 from agent_framework import Content, Message, WorkflowAgent, WorkflowBuilder, WorkflowEvent
 
 from .nodes import (
+    APPROVE_WORDS,
     Builder,
     ContractAnalyst,
     EngineerEscalation,
@@ -34,7 +39,7 @@ from .nodes import (
 
 # Stable name: the hosting layer keys workflow checkpoints by it. Bump the suffix when the
 # graph changes shape so old checkpoints aren't restored into a different graph.
-WORKFLOW_NAME = "erp-integrator-v2"
+WORKFLOW_NAME = "erp-integrator-v3"
 WORKFLOW_DESCRIPTION = (
     "ERP Integrator: a partner's API contract in, a reviewed and tested Business Central "
     "integration out, approved by an engineer."
@@ -47,7 +52,6 @@ STALE_APPROVAL_NOTE = (
     "{names}. To answer it, reply **approve** in the chat (or **reject** with notes).\n\n"
 )
 
-APPROVE_WORDS = {"approve", "approved", "yes", "y", "lgtm", "ship it", "go", "send it"}
 
 
 class ChatFriendlyWorkflowAgent(WorkflowAgent):
@@ -144,6 +148,8 @@ def build_pipeline_agent() -> WorkflowAgent:
             output_from=[intake, contract_analyst, erp_analyst, planner, escalation, approval, release],
         )
         .add_fan_out_edges(intake, [contract_analyst, erp_analyst])
+        # The engineer's reply to an escalation: intake sends an EngineerDecision, which only escalation handles.
+        .add_edge(intake, escalation)
         .add_fan_in_edges([contract_analyst, erp_analyst], planner)
         .add_edge(planner, escalation)
         .add_fan_out_edges(escalation, builders)
