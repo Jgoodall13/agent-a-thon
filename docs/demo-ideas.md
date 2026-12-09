@@ -91,6 +91,7 @@ Good material for "how it went from prototype to production-ready".
   - Now the agent ignores an approval it has already consumed and shows the card that's really pending.
 
   Approvals are idempotent, which is what you'd want from any real approval system.
+  - Follow-up: the logs showed the playground's Approve on the *merge* card sending the *first* card's ID, three times in a row. We didn't guess which step the user meant. The agent says "that approval was for a step that's already done; reply **approve** in chat", and typed replies always go to the pending step. We never auto-approve a merge on ambiguous input.
 - **One agent instance per request.** The hosting layer warned that a shared workflow agent keeps run state in memory and could mix users. We now pass a factory, so every request gets a fresh agent, restored from *that* conversation's checkpoint.
 - **Sign in, then "continue".** When sign-in stops `erp_analyst`, the request is saved in checkpointed workflow state, so "continue" resumes it instead of making you paste it again.
   - Side fix: the stopped run had left an old contract analysis in the fan-in, so the planner now uses the newest analysis of each kind.

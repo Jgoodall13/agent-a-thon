@@ -70,6 +70,8 @@ So endpoint 3 has no standard field to write tracking to. It's a real gap of exa
 
 One Microsoft Agent Framework workflow, hosted as one Foundry hosted agent (Responses protocol). This is the same shape as the stub graph, with the nodes renamed and made real.
 
+**As built:** [architecture.md](architecture.md) has the diagram drawn from the code, with the `engineer_escalation` gate, the toolbox and what is still a stub. Use that one for the write-up; this section is the original target.
+
 ```mermaid
 flowchart LR
     U([Partner request +<br/>API contract]) --> I[intake]
