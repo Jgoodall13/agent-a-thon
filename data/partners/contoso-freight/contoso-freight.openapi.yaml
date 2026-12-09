@@ -1,0 +1,230 @@
+openapi: 3.1.0
+info:
+  title: Contoso Freight - Order Pickup API
+  version: 2.1.0
+  summary: The API each Contoso Freight shipper exposes so Contoso can collect released orders.
+  description: |
+    Contoso Freight is a **fictional** regional freight and cross-dock operator. This contract is
+    sample data for the ERP Integrator project's evaluation set; no real company, person or system
+    is described.
+
+    ## How the integration works
+    Contoso's dispatch system **calls the shipper** (you). You host this API.
+
+    1. **Pull.** Every 15 minutes Contoso calls `GET /pickups?status=released` and schedules a
+       truck for every order it hasn't seen yet. "Released" means released for shipping and not
+       yet booked by Contoso.
+    2. **Book.** When Contoso schedules a pickup, it calls `POST /pickups/{orderNumber}/booking`
+       with its booking reference. From then on the order must no longer appear in the list.
+
+    Contoso does **not** report shipments or tracking back: the shipper ships from its own
+    warehouse when the truck arrives.
+
+    ## Requirements for every shipper
+    - **Authentication.** You issue Contoso an API key; Contoso sends it in the
+      `X-Contoso-Key` header on every call. Support two active keys at once for rotation.
+    - **Idempotency.** Every `POST` carries an `Idempotency-Key` header (a UUID). Contoso retries
+      timeouts and 5xx responses with the **same** key. A repeated key must return the original
+      response and must not repeat side effects. Keep keys for at least 24 hours.
+    - **Latency.** Respond within 8 seconds.
+    - **Errors.** Use RFC 9457 problem details (`application/problem+json`) for every 4xx/5xx.
+    - **Formats.** Dates are `YYYY-MM-DD`. Quantities are decimals in the line's unit of measure.
+    - **Forward compatibility.** Ignore request fields you don't recognize.
+  contact:
+    name: Contoso Freight shipper onboarding (fictional)
+    email: onboarding@contoso-freight.example
+servers:
+  - url: https://{shipperHost}/contoso/v2
+    description: Hosted by the shipper. Contoso is the caller.
+    variables:
+      shipperHost:
+        default: integrations.cronus.example
+security:
+  - contosoKey: []
+
+paths:
+  /pickups:
+    get:
+      operationId: listReleasedOrders
+      summary: List orders released for pickup
+      description: |
+        Returns orders that are released for shipping and not yet booked by Contoso, oldest
+        order date first. Line quantities are the quantities still to ship.
+      parameters:
+        - name: status
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [released]
+      responses:
+        "200":
+          description: The released orders.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [orders]
+                properties:
+                  orders:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PickupOrder"
+        "401":
+          $ref: "#/components/responses/Problem"
+
+  /pickups/{orderNumber}/booking:
+    post:
+      operationId: bookPickup
+      summary: Record Contoso's booking reference against an order
+      description: |
+        Stores Contoso's booking reference on the shipper's order. Booking the same order again
+        with the **same** reference returns 200 with the stored booking. Booking it with a
+        **different** reference returns 409 and must not change the stored reference.
+      parameters:
+        - name: orderNumber
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[A-Z0-9-]{1,20}$"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bookingReference, pickupDate]
+              properties:
+                bookingReference:
+                  type: string
+                  pattern: "^CF-[0-9]{8}$"
+                  description: Contoso's booking reference, e.g. CF-20270105.
+                pickupDate:
+                  type: string
+                  format: date
+                  description: The day Contoso's truck collects the order. Informational.
+      responses:
+        "200":
+          description: The order is booked.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [orderNumber, bookingReference]
+                properties:
+                  orderNumber:
+                    type: string
+                  bookingReference:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+
+components:
+  securitySchemes:
+    contosoKey:
+      type: apiKey
+      in: header
+      name: X-Contoso-Key
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    PickupOrder:
+      type: object
+      required: [orderNumber, orderDate, customer, shipTo, lines]
+      properties:
+        orderNumber:
+          type: string
+          description: The shipper's sales order number.
+        orderDate:
+          type: string
+          format: date
+        requestedDeliveryDate:
+          type: [string, "null"]
+          format: date
+          description: Null when the shipper has none.
+        customer:
+          type: object
+          required: [number, name]
+          properties:
+            number:
+              type: string
+            name:
+              type: string
+        shipTo:
+          type: object
+          required: [name, addressLine1, city, postalCode, countryCode]
+          properties:
+            name:
+              type: string
+            addressLine1:
+              type: string
+            addressLine2:
+              type: [string, "null"]
+            city:
+              type: string
+            state:
+              type: [string, "null"]
+            postalCode:
+              type: string
+            countryCode:
+              type: string
+              description: ISO 3166-1 alpha-2.
+        lines:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [itemNumber, description, quantity, unitOfMeasure]
+            properties:
+              itemNumber:
+                type: string
+              description:
+                type: string
+              quantity:
+                type: number
+                exclusiveMinimum: 0
+              unitOfMeasure:
+                type: string
+  responses:
+    Problem:
+      description: Problem details.
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            properties:
+              type:
+                type: string
+              title:
+                type: string
+              status:
+                type: integer
+              detail:
+                type: string
+
+x-contoso-certification:
+  scenarios:
+    - id: CF-01
+      name: Pull released orders
+      expect: 200; every line has an itemNumber and a quantity above 0.
+    - id: CF-02
+      name: Book a pickup, then pull again
+      expect: 200; the booked order no longer appears.
+    - id: CF-03
+      name: Book the same order with a different reference
+      expect: 409 problem+json; the stored reference is unchanged.
+    - id: CF-04
+      name: Wrong API key
+      expect: 401 problem+json.

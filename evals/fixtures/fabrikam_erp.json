@@ -1,0 +1,334 @@
+{
+ "entities": [
+  {
+   "entity": "salesOrders",
+   "action": "List_SalesOrders_PAG30028",
+   "purpose": "Read released, unacknowledged orders and store Fabrikam's order ID on the order header.",
+   "fields": [
+    {
+     "name": "id",
+     "type": "string/uuid",
+     "note": "Business Central key for order updates, nested line reads, and shipment posting."
+    },
+    {
+     "name": "number",
+     "type": "string",
+     "note": "Partner-facing orderNumber; also links to posted shipments."
+    },
+    {
+     "name": "status",
+     "type": "string",
+     "note": "API value Open corresponds to Released in the Business Central UI."
+    },
+    {
+     "name": "externalDocumentNumber",
+     "type": "string",
+     "note": "Blank for eligible unacknowledged orders; stores fabrikamOrderId on acknowledgement without overwriting an existing value."
+    },
+    {
+     "name": "orderDate",
+     "type": "string/date",
+     "note": "Maps to orderDate and is the primary oldest-first sort key."
+    },
+    {
+     "name": "requestedDeliveryDate",
+     "type": "string/date",
+     "note": "Maps to requestedDeliveryDate; Business Central's blank date, 0001-01-01, maps to null."
+    },
+    {
+     "name": "customerNumber",
+     "type": "string",
+     "note": "Maps to customer.number without a separate customer lookup."
+    },
+    {
+     "name": "customerName",
+     "type": "string",
+     "note": "Maps to customer.name."
+    },
+    {
+     "name": "shipToName",
+     "type": "string",
+     "note": "Maps to shipTo.name."
+    },
+    {
+     "name": "shipToAddressLine1",
+     "type": "string",
+     "note": "Maps to shipTo.addressLine1."
+    },
+    {
+     "name": "shipToAddressLine2",
+     "type": "string",
+     "note": "Maps to shipTo.addressLine2."
+    },
+    {
+     "name": "shipToCity",
+     "type": "string",
+     "note": "Maps to shipTo.city."
+    },
+    {
+     "name": "shipToState",
+     "type": "string",
+     "note": "Maps to shipTo.state."
+    },
+    {
+     "name": "shipToPostCode",
+     "type": "string",
+     "note": "Maps to shipTo.postalCode."
+    },
+    {
+     "name": "shipToCountry",
+     "type": "string",
+     "note": "Source for shipTo.country, which must be an ISO 3166-1 alpha-2 code."
+    },
+    {
+     "name": "shipToContact",
+     "type": "string",
+     "note": "Maps to optional contact.name."
+    },
+    {
+     "name": "phoneNumber",
+     "type": "string",
+     "note": "Order-level source for optional contact.phone."
+    },
+    {
+     "name": "email",
+     "type": "string",
+     "note": "Order-level source for optional contact.email."
+    },
+    {
+     "name": "partialShipping",
+     "type": "boolean",
+     "note": "Maps to allowPartialShipment and controls whether a confirmation must cover every outstanding item line; selectable but not filterable."
+    }
+   ],
+   "available_fields": [
+    "billToAddressLine1",
+    "billToAddressLine2",
+    "billToCity",
+    "billToCountry",
+    "billToCustomerId",
+    "billToCustomerNumber",
+    "billToName",
+    "billToPostCode",
+    "billToState",
+    "currencyCode",
+    "currencyId",
+    "customerId",
+    "customerName",
+    "customerNumber",
+    "discountAmount",
+    "discountAppliedBeforeTax",
+    "email",
+    "externalDocumentNumber",
+    "fullyShipped",
+    "id",
+    "lastModifiedDateTime",
+    "number",
+    "orderDate",
+    "partialShipping",
+    "paymentTermsId",
+    "phoneNumber",
+    "postingDate",
+    "pricesIncludeTax",
+    "requestedDeliveryDate",
+    "salesperson",
+    "sellToAddressLine1",
+    "sellToAddressLine2",
+    "sellToCity",
+    "sellToCountry",
+    "sellToPostCode",
+    "sellToState",
+    "shipToAddressLine1",
+    "shipToAddressLine2",
+    "shipToCity",
+    "shipToContact",
+    "shipToCountry",
+    "shipToName",
+    "shipToPostCode",
+    "shipToState",
+    "shipmentMethodId",
+    "shortcutDimension1Code",
+    "shortcutDimension2Code",
+    "status",
+    "totalAmountExcludingTax",
+    "totalAmountIncludingTax",
+    "totalTaxAmount"
+   ]
+  },
+  {
+   "entity": "salesOrderLines",
+   "action": "List_SalesOrderLinesOfSalesOrder_PAG30044",
+   "purpose": "Read fulfillment lines under the order, validate confirmations against outstanding quantities, and set the quantities for posting.",
+   "fields": [
+    {
+     "name": "id",
+     "type": "string/uuid",
+     "note": "Business Central line key for conditional updates."
+    },
+    {
+     "name": "sequence",
+     "type": "integer/int32",
+     "note": "Maps to lineNumber and identifies the line in a shipment confirmation."
+    },
+    {
+     "name": "lineType",
+     "type": "string",
+     "note": "Only Item lines are exported to Fabrikam as fulfillment lines."
+    },
+    {
+     "name": "lineObjectNumber",
+     "type": "string",
+     "note": "Item number for sku and for validating the SKU on incoming confirmations."
+    },
+    {
+     "name": "description",
+     "type": "string",
+     "note": "Maps to the optional line description."
+    },
+    {
+     "name": "unitOfMeasureCode",
+     "type": "string",
+     "note": "Maps to unitOfMeasure; shipment quantities are expressed in this line unit."
+    },
+    {
+     "name": "quantity",
+     "type": "number/decimal",
+     "note": "Ordered quantity; subtract shippedQuantity to get the remaining quantity."
+    },
+    {
+     "name": "shippedQuantity",
+     "type": "number/decimal",
+     "note": "Quantity already shipped; used to validate outstanding quantities and reconcile an uncertain posting result."
+    },
+    {
+     "name": "shipQuantity",
+     "type": "number/decimal",
+     "note": "Quantity to post on this confirmation; set to zero on lines not included in the shipment."
+    }
+   ],
+   "available_fields": [
+    "accountId",
+    "amountExcludingTax",
+    "amountIncludingTax",
+    "description",
+    "description2",
+    "discountAmount",
+    "discountAppliedBeforeTax",
+    "discountPercent",
+    "documentId",
+    "id",
+    "invoiceDiscountAllocation",
+    "invoiceQuantity",
+    "invoicedQuantity",
+    "itemId",
+    "itemVariantId",
+    "lineObjectNumber",
+    "lineType",
+    "locationId",
+    "netAmount",
+    "netAmountIncludingTax",
+    "netTaxAmount",
+    "quantity",
+    "sequence",
+    "shipQuantity",
+    "shipmentDate",
+    "shippedQuantity",
+    "taxCode",
+    "taxPercent",
+    "totalTaxAmount",
+    "unitOfMeasureCode",
+    "unitOfMeasureId",
+    "unitPrice"
+   ]
+  },
+  {
+   "entity": "salesShipments",
+   "action": "List_SalesShipments_PAG30062",
+   "purpose": "Read the posted shipment document number after Business Central posts the order shipment.",
+   "fields": [
+    {
+     "name": "orderNumber",
+     "type": "string",
+     "note": "Filters posted shipments to the originating sales order."
+    },
+    {
+     "name": "number",
+     "type": "string",
+     "note": "Maps to shipmentNumber; the playbook uses descending document number to find the latest posting for the order."
+    },
+    {
+     "name": "postingDate",
+     "type": "string/date",
+     "note": "Business Central posting date only; it does not contain the partner's shippedAt timestamp or distinguish postings on the same day."
+    }
+   ],
+   "available_fields": [
+    "billToAddressLine1",
+    "billToAddressLine2",
+    "billToCity",
+    "billToCountry",
+    "billToCustomerId",
+    "billToCustomerNumber",
+    "billToName",
+    "billToPostCode",
+    "billToState",
+    "currencyCode",
+    "customerId",
+    "customerName",
+    "customerNumber",
+    "customerPurchaseOrderReference",
+    "dueDate",
+    "email",
+    "externalDocumentNumber",
+    "id",
+    "invoiceDate",
+    "lastModifiedDateTime",
+    "number",
+    "orderNumber",
+    "paymentTermsCode",
+    "phoneNumber",
+    "postingDate",
+    "pricesIncludeTax",
+    "salesperson",
+    "sellToAddressLine1",
+    "sellToAddressLine2",
+    "sellToCity",
+    "sellToCountry",
+    "sellToPostCode",
+    "sellToState",
+    "shipToAddressLine1",
+    "shipToAddressLine2",
+    "shipToCity",
+    "shipToContact",
+    "shipToCountry",
+    "shipToName",
+    "shipToPostCode",
+    "shipToState",
+    "shipmentMethodCode"
+   ]
+  }
+ ],
+ "gaps": [
+  {
+   "need": "Carrier, carrier service, and per-package tracking on shipments",
+   "table_fields": [
+    "Sales Header (36).Shipping Agent Code",
+    "Sales Header (36).Shipping Agent Service Code",
+    "Sales Header (36).Package Tracking No.",
+    "Sales Shipment Header (110).Shipping Agent Code",
+    "Sales Shipment Header (110).Shipping Agent Service Code",
+    "Sales Shipment Header (110).Package Tracking No."
+   ],
+   "evidence": "bc_data_find_tables identified tables 36 and 110, and bc_data_get_table_schema confirmed all three fields on both tables. bc_actions_describe for List_SalesOrders_PAG30028 and List_SalesShipments_PAG30062 showed none of those fields in _availableFields, despite the shipment action's description mentioning tracking. The table has only a single header tracking field, not one tracking record per package. [cite: bc-api-playbook.md#known-api-gaps]"
+  }
+ ],
+ "observations": [
+  "The ready header filter is `status eq 'Open' and externalDocumentNumber eq ''` because `Open` maps to Released in the UI and `Draft` maps to the UI's Open state. [cite: bc-api-playbook.md#order-status] [cite: bc-api-playbook.md#ready-orders]",
+  "CRONUS reserves `externalDocumentNumber` for the fulfilling 3PL's reference on these orders, but legacy values may be customer PO numbers, so the same reference is a no-op and a different nonblank value is a conflict. [cite: bc-api-playbook.md#external-document-no]",
+  "Positive outstanding Item quantities (`quantity - shippedQuantity`) determine which lines Fabrikam receives and whether fulfillment is complete. [cite: bc-api-playbook.md#ready-orders] [cite: bc-api-playbook.md#shipping-an-order]",
+  "The standard API has no ship-only action: `shipAndInvoice` posts both a shipment and an invoice from `shipQuantity`, returns 204, and leaves `salesShipments` as a separate read-only lookup for the posted document number. [cite: bc-api-playbook.md#shipping-an-order]",
+  "CRONUS shipment methods are delivery terms, not warehouse speed tiers, so Fabrikam's serviceLevel uses the contract default STANDARD. [cite: bc-api-playbook.md#shipment-methods]",
+  "Fabrikam's shipment ID is an adapter-level idempotency key, while partner warehouse codes, timestamps, and package weights are partner metadata rather than Business Central field gaps. [cite: integration-standards.md#partner-data-with-no-business-central-field]"
+ ],
+ "unverified_fields": []
+}

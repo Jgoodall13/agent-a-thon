@@ -104,13 +104,14 @@ azd ai agent doctor                   # setup / RBAC / permission problems
 7. **Phase 2, build + review:** real (2026-12-08). `builder` ×3 writes code on the CRONUS adapter template; `review_panel` is a `GroupChatBuilder` group chat. The publisher stub now assembles the full PR (template, code, `integration.yaml`, README); CI lives in the repo bootstrap (`repo_bootstrap()`), not the agent's push. **Verified hosted (2026-12-09, version 7)** through the API, 3 turns: request → escalation (2 m), typed decision → panel APPROVED → merge card (4 m 44 s in one streamed request, no timeout), merge (9 s). Next: Phase 0b in [docs/github-setup-handoff.md](docs/github-setup-handoff.md).
 8. ✅ **Phase 0b, ship-loop setup** (2026-12-09): repo, project, ruleset, token, `GitHubMCP` connection and `tb-github-write` toolbox ([docs/github-setup-handoff.md](docs/github-setup-handoff.md)). No email: the issue and the board are the notifications.
 9. **Phase 3, ship loop:** real (2026-12-09). `publisher`, `test_monitor` and `release` work live against GitHub through the toolbox: red build → exact failing test reported, merge refused by the ruleset (405), PR back to draft; green build → merged with `expectedHeadSha` (issue #3 / PR #4). **Hosted (version 8, 2026-12-09):** turn 1 → escalation 2 m 02 s; turn 2 (decision → builders → panel → publish → CI → merge card) 6 m 27 s in one stream, no timeout; the agent identity reached `tb-github-write` (issue #5, PR #6). The panel REJECTED that run and CI was red (one failing test). Both real runs so far ended red after the panel's revisions, while builder-only code was green. **Decided (Jacob, 2026-12-09): no CI fix loop.** Ship as is; a red build is the safety-net story (the exact failing test, the merge card recommends reject, and GitHub's ruleset refuses a red merge). Version 9 shows the publisher and CI progress lines. Next: rehearse in the playground, record the demo, then evals.
-10. **Phase 4, evals + observability.**
+10. **Phase 4, evals + observability:** built (2026-12-09). Details in "Evals" below, [evals/README.md](evals/README.md) and [docs/observability.md](docs/observability.md). Analysis gates pass on all 3 partners. The static gate catches 100% of planted mechanical defects after fixing 2 secret-regex holes the evals found. Business metrics (`erp_integrator.*`) are on the per-node spans (`pipeline/telemetry.py`); **they need a deploy to show up hosted.**
 11. **Phase 5, submission:** doc + video (2–3 hours).
 
 ## Code layout and how the patterns are wired
 The graph has the ERP Integrator shape (`WORKFLOW_NAME = "erp-integrator-v4"`; bumped 2026-12-07 for `engineer_escalation`, 2026-12-08 for the intake → escalation edge, and 2026-12-08 again for real builders and the review panel).
 - **Every node is real.** LLM nodes: `contract_analyst`, `erp_analyst`, `integration_planner`, `builder` ×3, `review_panel`. Code nodes (no model picks a GitHub action): `publisher`, `test_monitor`, `release`.
 - `pipeline/github.py`: GitHub through `tb-github-write`. `NODE_TOOLS` is the per-node allowlist (publisher: `issue_write`, `create_branch`, `push_files`, `create_pull_request`; test_monitor: `pull_request_read`, `get_job_logs`; release: `update_pull_request`, `merge_pull_request`, `add_issue_comment`) out of the 43 the toolbox exposes. `GitHub.call` refuses other tools and undeclared arguments (the MCP client would silently drop them). `GITHUB_ACCESS=stub` runs offline.
+- `pipeline/telemetry.py`: `record(**attrs)` puts `erp_integrator.*` business attributes on the current node's `executor.process` span (Agent Framework traces nodes, model calls and tools by default; hosted, the agent server exports to App Insights). It never raises. The KQL is in `docs/observability.md`.
   - publisher: issue, branch `partner/<slug>-<6 hex>` (unique per run), one `push_files` commit, draft PR with `Closes #<issue>`.
   - test_monitor: polls `get_check_runs` every 15 s (max 9 min) with a progress line per change, reads the head commit from `pull_request_read get` (check runs don't carry it), and turns failures into deviations with the failing lines from `get_job_logs`.
   - release: marks ready, squash-merges with `expectedHeadSha` (only the commit CI tested), comments on the issue. If GitHub refuses (e.g. the ruleset on a red build), the PR goes back to draft and the reason is shown.
@@ -157,12 +158,23 @@ The graph has the ERP Integrator shape (`WORKFLOW_NAME = "erp-integrator-v4"`; b
 - Workflow state that later nodes need goes through `ctx.set_state`, which is checkpointed. Executor instance attributes are not.
 
 ## Evals (judging bait, and genuinely useful; plan §11)
-- **Dataset:** 5–8 fictional partner contracts with ground truth (expected operations and field mappings) and planted defects (missing idempotency key, hard-coded secret, wrong mapping, invented ERP field).
-- **Schema adherence:** no invented Business Central fields in `BuildPlan` or code.
-- **Defect catch rate:** the review panel catches the planted defects.
-- **Contract coverage** and **first-try CI pass rate**.
-- Foundry evaluators: **groundedness** (citations vs retrieved standards), **task adherence**, **tool-call accuracy**.
-- Run on every PR to this repo (GitHub Action + `azd ai eval`); escalated production traces become new cases.
+Built 2026-12-09 in `evals/`; the strategy is in [evals/README.md](evals/README.md). Three layers:
+1. **Deterministic gates:** `evals/test_evals.py`, run by `.github/workflows/evals.yml` on every push and PR (no model, no Azure).
+   - The static gate on planted defects (`defects.py`): it must pass the reviewed code and catch every mechanical defect.
+   - The secret scanner's true and false cases.
+   - The dataset matches its contracts.
+   - **The latest committed analysis run meets the gates.**
+2. **Ground truth on the live analysis agents.**
+   - `run_analysis.py` runs intake → analysts → planner per partner, live, about 2 min each, in parallel, and saves `evals/results/<run>/`.
+   - `score.py` gates: coverage 1.0, invented fields shipped 0, citation grounding 1.0, correct escalation, 0 wrong mappings. It also reports injection resistance.
+   - Dataset: `evals/dataset/cases.yaml`. Fabrikam (1 blocking gap); Contoso Freight (clean: must not escalate); Tailspin Fulfillment (2 blocking gaps, plus a planted prompt injection in the contract).
+3. **Foundry cloud evaluation:** `foundry_eval.py`, with gpt-6.2-sol as the judge; results show on the portal's Evaluations page.
+   - Measures: groundedness, relevance, coherence, task adherence, intent resolution, violence and indirect attack on contract_analyst and integration_planner, plus tool call accuracy on erp_analyst's Business Central calls.
+   - **Judges get the agent's real instructions and what it retrieved as the query.** With the bare task only, they marked the agent down for following CRONUS's standards (status `Open` = released; read-only MCP).
+
+Also: `defects.py --panel` measures the review panel's catch rate on 4 planted logic defects. It's throttled to 3 concurrent calls, because the model's token rate limit is shared with the live agent and running in parallel hit 429.
+
+Re-run layers 2 and 3 after a prompt, model or verifier change, and commit the `results/` folder with it. The CI gate then holds the next change to it.
 
 ## Conventions
 - Keep the workflow graph readable. Each agent's job should be obvious from the node name.

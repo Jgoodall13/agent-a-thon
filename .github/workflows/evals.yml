@@ -1,0 +1,28 @@
+# The deterministic eval gates (evals/test_evals.py) on every push and PR: the static code gate on
+# planted defects, the secret scanner's cases, the dataset against its contracts, and the latest
+# committed analysis run against the quality gates. No model calls and no Azure credentials.
+# The model-driven evals run on demand (see evals/README.md).
+name: evals
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  eval-gates:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/agent-framework-workflows-responses
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - run: uv sync --frozen
+      - run: uv run --with pytest pytest ../../evals -v

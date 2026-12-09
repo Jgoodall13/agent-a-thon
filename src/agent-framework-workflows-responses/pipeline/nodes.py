@@ -28,6 +28,7 @@ from .contracts import ContractNotFoundError, contract_operations, fetch_contrac
 from .github import access_mode as github_access_mode, github
 from .knowledge import KnowledgeBase, knowledge_base
 from .review import revised_artifacts, run_review
+from .telemetry import record
 from .models import (
     BuildPlan,
     CheckResult,
@@ -62,6 +63,10 @@ STATE_PR = "pull_request"
 STATE_TESTS = "tests"
 STATE_RETRY = "retry_request"  # a request stopped on something the user can fix (sign-in); "continue" resumes it
 STATE_AWAITING_ENGINEER = "awaiting_engineer"  # the plan is waiting on the engineer's chat reply
+# Eval and observability signals (evals/): what erp_analyst called and what the planner retrieved.
+STATE_ERP_TOOL_CALLS = "erp_tool_calls"
+STATE_PLAN_SOURCES = "plan_sources"
+STATE_APPROVAL_REQUESTED_AT = "approval_requested_at"
 
 APPROVE_WORDS = {"approve", "approved", "yes", "y", "lgtm", "ship it", "go", "send it"}
 
@@ -174,6 +179,12 @@ class ContractAnalyst(Executor):
 
         ctx.set_state(STATE_CONTRACT, spec.model_dump(mode="json"))
         ctx.set_state(STATE_CONTRACT_TEXT, contract)
+        record(
+            partner=request.partner_slug,
+            operations_expected=len(expected),
+            operations_missed=len(missing),
+            ambiguities=len(spec.ambiguities),
+        )
         await ctx.yield_output(
             f"**contract_analyst**: {spec.title} v{spec.version} ({spec.direction}). "
             f"{len(spec.operations)} of {len(expected)} operations: "
@@ -282,9 +293,25 @@ class ErpAnalyst(Executor):
             return
 
         calls = [c.name for m in response.messages for c in m.contents if c.type == "function_call"]
+        ctx.set_state(
+            STATE_ERP_TOOL_CALLS,
+            [
+                {"name": c.name, "arguments": c.arguments if isinstance(c.arguments, (str, dict)) else str(c.arguments)}
+                for m in response.messages
+                for c in m.contents
+                if c.type == "function_call"
+            ],
+        )
         playbook_searches = calls.count("search_standards")
         tool_calls = len(calls) - playbook_searches
         ctx.set_state(STATE_ERP, erp.model_dump(mode="json"))
+        record(
+            partner=request.partner_slug,
+            bc_tool_calls=tool_calls,
+            playbook_searches=playbook_searches,
+            erp_gaps=len(erp.gaps),
+            invented_fields_dropped=len(erp.unverified_fields),
+        )
         removed = (
             f" Removed {len(erp.unverified_fields)} field(s) not in the live schema: {', '.join(erp.unverified_fields)}."
             if erp.unverified_fields
@@ -408,6 +435,7 @@ class IntegrationPlanner(Executor):
                 plan: BuildPlan = (await agent.run(prompt, options={"response_format": BuildPlan})).value
                 plan = _verify_plan(plan, request, contract, erp, kb)
                 queries, excerpts = len(kb.queries), len(kb.chunks)
+                ctx.set_state(STATE_PLAN_SOURCES, [c.for_model() for c in kb.chunks.values()])
         except Exception as error:  # noqa: BLE001 - stop visibly; never hand builders an ungrounded plan
             logger.exception("integration_planner failed")
             await ctx.yield_output(f"**integration_planner**: stopped ({type(error).__name__}): {error}\n\n")
@@ -416,6 +444,16 @@ class IntegrationPlanner(Executor):
         ctx.set_state(STATE_PLAN, plan.model_dump(mode="json"))
         mapped = sum(1 for m in plan.mappings if m.erp_field)
         blocking = [g for g in plan.gaps if g.blocking]
+        record(
+            partner=request.partner_slug,
+            mappings=len(plan.mappings),
+            mapped_to_erp=mapped,
+            blocking_gaps=len(blocking),
+            escalated=bool(blocking),
+            unverified_mappings_cleared=len(plan.unverified_mappings),
+            ungrounded_citations_dropped=len(plan.unverified_citations),
+            kb_queries=queries,
+        )
         checks = (
             "Every ERP field verified against the live schema"
             if not plan.unverified_mappings
@@ -525,6 +563,7 @@ class EngineerEscalation(Executor):
         text = reply.text.strip()
         word = text.lower().strip(" .!")
         if not text or word in STOP_WORDS:
+            record(engineer_decision="stop")
             await ctx.yield_output(
                 "**Build stopped.** The plan goes back to the integration engineer; the board card stays in "
                 "*Needs Engineer*.\n\n"
@@ -532,6 +571,7 @@ class EngineerEscalation(Executor):
             return
 
         approved = word in APPROVE_WORDS
+        record(engineer_decision="approve" if approved else "own decision")
         plan = BuildPlan.model_validate(ctx.get_state(STATE_PLAN))
         for gap in plan.gaps:
             if gap.blocking:
@@ -646,6 +686,12 @@ class Builder(Executor):
                     )
                 artifacts.append(artifact)
                 await ctx.yield_output(_builder_progress(self.id, artifact, time.monotonic() - started))
+        record(
+            packages=[a.package_id for a in artifacts],
+            files=sum(len(a.files) for a in artifacts),
+            tests=sum(len(a.tests) for a in artifacts),
+            static_problems=sum(len(a.problems) for a in artifacts),
+        )
         await ctx.send_message(CodeBatch(worker_id=self.id, artifacts=artifacts))
 
 
@@ -793,6 +839,11 @@ class ReviewPanel(Executor):
             author_replies=outcome.author_replies,
         )
         ctx.set_state(STATE_VERDICT, result.model_dump(mode="json"))
+        record(
+            verdict=result.verdict,
+            review_rounds=result.rounds,
+            static_problems_after_review=sum(len(a.problems) for a in reviewed),
+        )
         await ctx.yield_output(_panel_progress(result, artifacts, time.monotonic() - started))
         await ctx.send_message(result)
 
@@ -890,6 +941,7 @@ class Publisher(Executor):
             )
             return
         ctx.set_state(STATE_PR, pr.model_dump(mode="json"))
+        record(pull_request=pr.number, files=len(files), stub=pr.stub)
         await ctx.yield_output(
             f"**publisher**{' _(stub)_' if pr.stub else ''}: opened issue [#{pr.issue_number}]({pr.issue_url}) and draft PR "
             f"[#{pr.number}]({pr.url}) on `{branch}`: {len(files)} files in one commit "
@@ -1023,6 +1075,12 @@ class TestMonitor(Executor):
             head_sha=head_sha,
         )
         ctx.set_state(STATE_TESTS, report.model_dump(mode="json"))
+        record(
+            ci_status=status,
+            ci_seconds=report.seconds,
+            ci_failed_checks=[c.name for c in checks if c.conclusion not in ("success", "skipped", "neutral")],
+            deviations=len(deviations),
+        )
         await ctx.yield_output(
             f"**test_monitor**: CI **{status}** after {report.seconds:.0f}s: "
             + ", ".join(f"{c.name} {c.conclusion}" for c in checks)
@@ -1078,6 +1136,8 @@ class HumanApproval(Executor):
             arguments={"partner": request.partner_name, "pull_request": pr.url, "ci": report.status},
         )
         approval = Content.from_function_approval_request(id=request_id, function_call=call)
+        ctx.set_state(STATE_APPROVAL_REQUESTED_AT, time.time())
+        record(ci_status=report.status)
         await ctx.request_info(approval, Content, request_id=request_id)
 
     @response_handler
@@ -1085,6 +1145,11 @@ class HumanApproval(Executor):
         self, original_request: Content, response: Content, ctx: WorkflowContext[MergeApproved, str]
     ) -> None:
         notes = (response.additional_properties or {}).get("notes", "")
+        asked = ctx.get_state(STATE_APPROVAL_REQUESTED_AT)
+        record(
+            merge_approved=bool(response.approved),
+            approval_wait_s=round(time.time() - asked) if isinstance(asked, (int, float)) else None,
+        )
         if response.approved:
             await ctx.send_message(MergeApproved(approver_notes=notes))
         else:
@@ -1193,11 +1258,13 @@ class Release(Executor):
                 await gh.comment(pr.issue_number, _release_comment(request, contract, pr, notes))
         except Exception as error:  # noqa: BLE001 - e.g. the ruleset refusing a red build: report, don't retry
             logger.exception("release failed")
+            record(merged=False, merge_refused=_github_reason(error)[:200])
             await ctx.yield_output(
                 f"**release**: GitHub refused to merge [#{pr.number}]({pr.url}): {_github_reason(error)}\n\n"
                 "The PR is back in draft; nothing reached `main`.\n\n"
             )
             return
+        record(merged=True, pull_request=pr.number)
         note = ReleaseNote(
             partner=request.partner_name,
             pr_url=pr.url,

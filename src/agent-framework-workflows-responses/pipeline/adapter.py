@@ -175,19 +175,28 @@ def allowed_paths(operation_ids: list[str]) -> set[str]:
 
 _SECRET_PATTERNS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"(?i)\b(api[_-]?key|secret|password|passwd|token|client[_-]?secret)\b\s*[:=]\s*[\"'][^\"'\s]{12,}[\"']"),
+    # Any identifier *containing* key/secret/token/password, so FABRIKAM_API_KEY = "..." is caught too
+    # (a plain \b missed it: there's no word boundary between "_" and "API"), and quoted keys, so
+    # {"X-Fabrikam-Api-Key": "..."} is caught as well. Both holes were found by the evals (evals/).
+    re.compile(r"(?i)\b\w*(?:api[_-]?key|secret|password|passwd|token)\w*[\"']?\s*[:=]\s*[\"']([^\"'\s]{12,})[\"']"),
     re.compile(r"\bey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),  # a JWT
     re.compile(r"(?i)AccountKey=[A-Za-z0-9+/=]{20,}"),
 ]
 _FAKE_SECRET = re.compile(r"(?i)not[-_]?secret|test|fake|dummy|example")
+# Values that name a secret rather than hold one: header names (X-Fabrikam-Api-Key), env var names
+# (PARTNER_API_KEYS), URLs.
+_NOT_A_SECRET_VALUE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+|[A-Z0-9_]+|https?://\S+)$")
 
 
 def find_secrets(text: str) -> list[str]:
     hits = []
     for pattern in _SECRET_PATTERNS:
         for match in pattern.finditer(text):
-            if not _FAKE_SECRET.search(match.group(0)):
-                hits.append(match.group(0)[:40])
+            if _FAKE_SECRET.search(match.group(0)):
+                continue
+            if match.groups() and _NOT_A_SECRET_VALUE.match(match.group(1)):
+                continue
+            hits.append(match.group(0)[:40])
     return hits
 
 
