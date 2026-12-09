@@ -16,7 +16,7 @@ flowchart LR
         CA["contract_analyst<br/><i>→ ContractSpec</i>"]
         EA["erp_analyst<br/><i>→ ErpContext</i>"]
         PL["integration_planner<br/><i>→ BuildPlan</i>"]
-        ESC[/"engineer_escalation<br/>HITL: blocking gaps"/]
+        ESC[/"engineer_escalation<br/>HITL: blocking gaps<br/>(typed decision)"/]
         B1["builder 1"]:::stub
         B2["builder 2"]:::stub
         B3["builder 3"]:::stub
@@ -27,6 +27,7 @@ flowchart LR
         REL["release"]:::stub
 
         intake --> CA & EA
+        intake -.->|engineer's reply| ESC
         CA & EA --> PL
         PL --> ESC
         ESC --> B1 & B2 & B3
@@ -62,7 +63,7 @@ Every LLM-backed node calls `gpt-6.2-sol`, and each builds its own agent with on
 | Concurrent (fan-out/fan-in) | `contract_analyst` ‖ `erp_analyst` → `integration_planner` | The contract and the ERP are independent, so analysing them in parallel saves time. The planner waits for both. |
 | Concurrent (data-parallel) | `builder` ×3, one per work package (`jobs[i::N]`) | Each package (endpoint) is built independently. |
 | Group chat | `review_panel`: author + security, standards and ERP-expert reviewers (`GroupChatBuilder`, Phase 2) | Several specialist reviewers, deterministic speaker order, bounded rounds, unanimous approval to pass. |
-| Human in the loop | `engineer_escalation` (blocking gaps), `human_approval` (merge) | An engineer decides before anything is built and approves before anything ships. The workflow checkpoints and resumes on the next turn. |
+| Human in the loop | `engineer_escalation` (blocking gaps, a typed decision), `human_approval` (merge, an approval card via `request_info`) | An engineer decides before anything is built and approves before anything ships. Between turns the run waits in checkpointed workflow state. |
 
 ## Agents, tools and data
 
@@ -87,7 +88,7 @@ Every LLM-backed node calls `gpt-6.2-sol`, and each builds its own agent with on
    - `contract_analyst` reads the contract from Blob and produces a `ContractSpec`.
    - `erp_analyst` reads the live Business Central schema over MCP and produces an `ErpContext`, with every field verified.
 3. **Plan.** `integration_planner` combines both and retrieves CRONUS standards from the knowledge base. The result is a `BuildPlan`: mappings onto verified fields, work packages with cited standards, gaps, and open questions.
-4. **Engineer gate.** If a gap is blocking, the workflow checkpoints and asks the engineer. Their decision is written into the plan.
+4. **Engineer gate.** If a gap is blocking, the turn ends with the question and the plan waits in checkpointed state. The engineer's next message goes back through `intake` to `engineer_escalation` (an `EngineerDecision`), and their decision is written into the plan.
 5. **Build and review** *(stubs)*. The builders produce `CodeBatch`es, and the review panel turns them into a `PanelVerdict`.
 6. **Ship** *(stubs)*. The publisher opens the PR (`PullRequestRef`), and `test_monitor` turns the CI results into a `TestReport`.
 7. **Merge gate.** The workflow checkpoints again and shows a summary built from the real analysis, plan and decisions. The engineer approves, and `release` merges.
