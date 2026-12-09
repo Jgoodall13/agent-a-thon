@@ -64,7 +64,16 @@ structured fields.
 - contract_file: the contract's file name exactly as written. If none is mentioned, use
   '<partner_slug>.openapi.yaml'.
 - goal: one plain sentence.
+- If the message isn't a request to onboard a partner, leave partner_name, partner_slug and
+  contract_file empty.
 """
+
+NOT_A_REQUEST = (
+    "**intake**: that doesn't look like a partner-onboarding request, so nothing ran. Send one that "
+    "names the partner, its API contract file and what the integration must do, for example: "
+    "*Please onboard Fabrikam Logistics, our new 3PL. Their contract is fabrikam-logistics.openapi.yaml. "
+    "They need to pull released sales orders, acknowledge them and confirm shipments.*\n\n"
+)
 
 
 class Intake(Executor):
@@ -76,10 +85,13 @@ class Intake(Executor):
         agent = Agent(client=make_chat_client(), instructions=INTAKE_INSTRUCTIONS, name="intake")
         response = await agent.run(text, options={"response_format": OnboardingRequest})
         request = response.value.model_copy(update={"raw_text": text})
+        if not request.partner_slug.strip():
+            await ctx.yield_output(NOT_A_REQUEST)
+            return
         ctx.set_state(STATE_REQUEST, request.model_dump(mode="json"))
         await ctx.yield_output(
             f"**intake**: {request.partner_name} ({request.partner_type}). "
-            f"Contract `{request.contract_file}`. Goal: {request.goal}\n"
+            f"Contract `{request.contract_file}`. Goal: {request.goal}\n\n"
         )
         await ctx.send_message(request)
 
@@ -112,7 +124,7 @@ class ContractAnalyst(Executor):
         try:
             contract = await fetch_contract(request.partner_slug, request.contract_file)
         except ContractNotFoundError as error:
-            await ctx.yield_output(f"**contract_analyst**: stopped. {error}\n")
+            await ctx.yield_output(f"**contract_analyst**: stopped. {error}\n\n")
             return
 
         expected = {op_id for op_id, _, _ in contract_operations(contract)}
@@ -136,7 +148,7 @@ class ContractAnalyst(Executor):
             f"**contract_analyst**: {spec.title} v{spec.version} ({spec.direction}). "
             f"{len(spec.operations)} of {len(expected)} operations: "
             f"{', '.join(f'`{op.operation_id}`' for op in spec.operations)}. "
-            f"{len(spec.ambiguities)} open question(s).\n"
+            f"{len(spec.ambiguities)} open question(s).\n\n"
         )
         await ctx.send_message(spec)
 
@@ -205,7 +217,7 @@ class ErpAnalyst(Executor):
         try:
             contract = await fetch_contract(request.partner_slug, request.contract_file)
         except ContractNotFoundError as error:
-            await ctx.yield_output(f"**erp_analyst**: stopped. {error}\n")
+            await ctx.yield_output(f"**erp_analyst**: stopped. {error}\n\n")
             return
 
         prompt = (
@@ -227,15 +239,15 @@ class ErpAnalyst(Executor):
             await ctx.yield_output(
                 "**erp_analyst**: I need to read Business Central's schema as you. "
                 f"[Sign in to Business Central]({consent.consent_url}) (once; Foundry keeps the token, "
-                "the agent never sees it), then send the onboarding request again.\n"
+                "the agent never sees it), then send the onboarding request again.\n\n"
             )
             return
         except BusinessCentralAuthError as error:
-            await ctx.yield_output(f"**erp_analyst**: stopped. Business Central sign-in unavailable: {error}\n")
+            await ctx.yield_output(f"**erp_analyst**: stopped. Business Central sign-in unavailable: {error}\n\n")
             return
         except Exception as error:  # noqa: BLE001 - MCP/KB/network: stop visibly rather than plan on nothing
             logger.exception("erp_analyst failed")
-            await ctx.yield_output(f"**erp_analyst**: stopped ({type(error).__name__}): {error}\n")
+            await ctx.yield_output(f"**erp_analyst**: stopped ({type(error).__name__}): {error}\n\n")
             return
 
         calls = [c.name for m in response.messages for c in m.contents if c.type == "function_call"]
@@ -251,7 +263,7 @@ class ErpAnalyst(Executor):
             f"**erp_analyst**: {len(erp.entities)} Business Central entities "
             f"({', '.join(f'`{e.entity}`' for e in erp.entities)}), {len(erp.gaps)} gap(s)"
             + (f": {'; '.join(g.need for g in erp.gaps)}" if erp.gaps else "")
-            + f". {tool_calls} live MCP tool calls, {playbook_searches} playbook search(es).{removed}\n"
+            + f". {tool_calls} live MCP tool calls, {playbook_searches} playbook search(es).{removed}\n\n"
         )
         await ctx.send_message(erp)
 
@@ -364,7 +376,7 @@ class IntegrationPlanner(Executor):
                 queries, excerpts = len(kb.queries), len(kb.chunks)
         except Exception as error:  # noqa: BLE001 - stop visibly; never hand builders an ungrounded plan
             logger.exception("integration_planner failed")
-            await ctx.yield_output(f"**integration_planner**: stopped ({type(error).__name__}): {error}\n")
+            await ctx.yield_output(f"**integration_planner**: stopped ({type(error).__name__}): {error}\n\n")
             return
 
         ctx.set_state(STATE_PLAN, plan.model_dump(mode="json"))
@@ -385,7 +397,7 @@ class IntegrationPlanner(Executor):
             f"{len(plan.packages)} work package(s), {len(plan.gaps)} gap(s)"
             + (f", {len(blocking)} needing the engineer" if blocking else "")
             + f", {len(plan.open_questions)} open question(s). Grounded in {len(plan.citations)} standards sections "
-            f"({queries} knowledge-base queries, {excerpts} excerpts). {checks}\n"
+            f"({queries} knowledge-base queries, {excerpts} excerpts). {checks}\n\n"
         )
         await ctx.send_message(plan)
 
@@ -496,7 +508,7 @@ class EngineerEscalation(Executor):
                 )
         ctx.set_state(STATE_PLAN, plan.model_dump(mode="json"))
         decided = "accepted the recommendation." if response.approved else f"decided: _{notes}_"
-        await ctx.yield_output(f"**engineer_escalation**: the engineer {decided} Building now.\n")
+        await ctx.yield_output(f"**engineer_escalation**: the engineer {decided} Building now.\n\n")
         await ctx.send_message(plan)
 
 
@@ -725,6 +737,7 @@ def _approval_summary(ctx: WorkflowContext, report: TestReport) -> str:
     ]
     lines += [f"- R{n.round} `{n.reviewer}`: {n.notes}" for n in verdict.transcript if n.verdict != "APPROVED"]
     lines += [
+        "",
         f"**Pull request** _(stub)_: {pr.url} (draft). CI {report.status}: "
         + ", ".join(f"{c.name} {c.conclusion}" for c in report.checks),
         "",
