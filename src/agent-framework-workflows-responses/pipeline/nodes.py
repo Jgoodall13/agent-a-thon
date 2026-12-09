@@ -12,7 +12,7 @@ from typing import Never
 
 from agent_framework import Agent, Content, Executor, Message, WorkflowContext, handler, response_handler
 
-from .bc_mcp import BusinessCentralAuthError, available_fields, business_central_tool
+from .bc_mcp import BusinessCentralAuthError, BusinessCentralConsentRequired, available_fields, business_central_tool
 from .clients import make_chat_client
 from .contracts import ContractNotFoundError, contract_operations, fetch_contract
 from .knowledge import KnowledgeBase, knowledge_base
@@ -223,6 +223,13 @@ class ErpAnalyst(Executor):
                 response = await agent.run(prompt, options={"response_format": ErpContext})
                 erp: ErpContext = response.value
                 erp = await self._verify(bc, erp)
+        except BusinessCentralConsentRequired as consent:
+            await ctx.yield_output(
+                "**erp_analyst**: I need to read Business Central's schema as you. "
+                f"[Sign in to Business Central]({consent.consent_url}) (once; Foundry keeps the token, "
+                "the agent never sees it), then send the onboarding request again.\n"
+            )
+            return
         except BusinessCentralAuthError as error:
             await ctx.yield_output(f"**erp_analyst**: stopped. Business Central sign-in unavailable: {error}\n")
             return

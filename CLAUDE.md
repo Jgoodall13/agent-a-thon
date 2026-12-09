@@ -181,6 +181,16 @@ The graph has the ERP Integrator shape (`WORKFLOW_NAME = "erp-integrator-v2"`, b
   - **Locally, the agent uses the work account's cached sign-in.** If `~/.erp-integrator/bc_mcp_auth_record.json` is missing, run `spikes/bc_mcp_probe.py` once; the agent never starts an interactive sign-in.
   - **Hosted auth (direction chosen 2026-12-07, plan §7 option 1):** a Foundry MCP connection with OAuth user sign-in, in a toolbox. Foundry shows the sign-in link and stores the token. The hosting layer turns the gateway's consent error into an `oauth_consent_request`, and a workflow node can pause on it with `request_info`.
   - **Business Central doesn't need the routing headers:** without them, every tool takes `environmentName` and `company` as arguments (verified).
+  - **Toolbox route built and verified locally (2026-12-08).**
+    - Setup: connection `BusinessCentralMCP` (OAuth passthrough, client = the "(dev)" app, which now also has a client secret and Foundry's Web redirect URL), in toolbox `tb-erp-readonly`. Jacob consented once as the work account.
+    - Code: `bc_mcp.business_central_tool()` uses the toolbox when there's no local cached sign-in (that's hosted), or when `BC_ACCESS=toolbox`.
+    - Toolbox tools are prefixed with the connection name (`BusinessCentralMCP___bc_actions_describe`; use `remote_name()`). `_BusinessCentralToolbox.call_tool` forces `environmentName`/`company` on every call.
+    - The toolbox exposes all 9 Business Central tools. The client allowlist still limits `erp_analyst` to 4, which **needs "Tool search" off** on the toolbox (with it on, the tools hide behind `tool_search`/`call_tool`).
+    - A user without consent gets a sign-in link from `erp_analyst` (`BusinessCentralConsentRequired`).
+  - **Toolbox handshake bug, worked around in `pipeline/toolbox.py`:**
+    - The Foundry toolbox accepts MCP's 2026-07-28 `server/discover` handshake, then returns `tools/list` without `cacheScope`/`ttlMs`/`resultType`, so mcp 2.3 fails with "3 validation errors for ListToolsResult".
+    - Agent Framework doesn't expose the MCP client's `mode`. So `install_toolbox_handshake_workaround()` makes every `mcp.Client` for a `/toolboxes/` URL use `mode="legacy"`. Other MCP servers are untouched.
+    - Not fixed in core 1.27 / hosting 1.0.0b261208 (2026-12-08). Re-check on upgrade.
   - **`erp_analyst` only sees read (List) actions by design,** so it must be told that writes (PATCH, `shipAndInvoice`) exist and aren't gaps. Otherwise it reports every write as a gap.
   - `MCPDeprecationWarning: ping is removed` in logs comes from Agent Framework's MCP client. It's harmless.
   - **Required arguments** the tool descriptions don't stress:
