@@ -1,11 +1,15 @@
 """Pipeline nodes (workflow executors) for the ERP Integrator.
 
-Real: intake, contract_analyst, erp_analyst (Phase 1) and integration_planner (grounded in the
-knowledge base). Stubs: builder, review_panel, publisher, test_monitor and release. A stub returns fake but realistic data
-with no model calls, and keeps its input/output model, so each one can be swapped for its
-real implementation on its own.
+Every node is real: intake, contract_analyst, erp_analyst, integration_planner, engineer_escalation,
+builder x3, review_panel, publisher, test_monitor, human_approval and release. Each keeps its
+Pydantic input/output model (pipeline/models.py) and yields one progress line for the chat.
+
+LLM nodes build an Agent per run with structured output and only their own tools. The ship-loop
+nodes (publisher, test_monitor, release) are code: they call GitHub through the toolbox with a
+per-node tool allowlist (pipeline/github.py), so no model picks a GitHub action.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -21,6 +25,7 @@ from .adapter import allowed_paths, assemble_adapter, check_files, template_api
 from .bc_mcp import BusinessCentralAuthError, BusinessCentralConsentRequired, available_fields, business_central_tool
 from .clients import make_chat_client
 from .contracts import ContractNotFoundError, contract_operations, fetch_contract
+from .github import access_mode as github_access_mode, github
 from .knowledge import KnowledgeBase, knowledge_base
 from .review import revised_artifacts, run_review
 from .models import (
@@ -811,26 +816,34 @@ def _panel_progress(result: PanelVerdict, before: list[CodeArtifact], seconds: f
     return "\n".join(lines) + "\n\n"
 
 
-# --------------------------------------------------------------------------- ship loop (stubs)
+# --------------------------------------------------------------------------- ship loop: GitHub through the toolbox
 
-STUB_REPO = "cronus-usa-demo/cronus-integrations"
 WORKFLOW_FOR_RECORDS = "erp-integrator"  # recorded in integration.yaml
+CI_CHECKS = ("pytest", "gitleaks")  # the partner-ci jobs; also the ruleset's required checks
+CI_TIMEOUT_S = 540
+CI_POLL_S = 15
 
 
 class Publisher(Executor):
-    """Assembles the pull request (template + reviewed code + integration.yaml + README + CI) and
-    opens it as a draft. The GitHub part is a STUB (Phase 3: GitHub MCP via the toolbox).
+    """Opens the onboarding issue and a draft PR that closes it: the CRONUS adapter template, the
+    reviewed code, integration.yaml and the README, as one commit on `partner/<slug>-<run>`.
+
+    Code, not a model, decides every GitHub call (pipeline/github.py): the publisher may only open
+    issues, create branches, push files and open PRs. CI is already in the repo and the token can't
+    change it. The GitHub project board picks the issue and PR up by itself.
 
     Local dev only: with ERP_INTEGRATOR_OUTPUT_DIR set, the PR's files are also written there, so
-    an engineer can read them and run the tests before GitHub is wired. The agent never runs them.
+    an engineer can read them and run the tests. The agent never runs them.
     """
 
     @handler
-    async def publish(self, verdict: PanelVerdict, ctx: WorkflowContext[PullRequestRef]) -> None:
+    async def publish(self, verdict: PanelVerdict, ctx: WorkflowContext[PullRequestRef, str]) -> None:
+        request = OnboardingRequest.model_validate(ctx.get_state(STATE_REQUEST))
+        contract = ContractSpec.model_validate(ctx.get_state(STATE_CONTRACT))
         plan = BuildPlan.model_validate(ctx.get_state(STATE_PLAN))
         files = assemble_adapter(
-            request=OnboardingRequest.model_validate(ctx.get_state(STATE_REQUEST)),
-            contract=ContractSpec.model_validate(ctx.get_state(STATE_CONTRACT)),
+            request=request,
+            contract=contract,
             contract_text=ctx.get_state(STATE_CONTRACT_TEXT) or "",
             erp=ErpContext.model_validate(ctx.get_state(STATE_ERP)),
             plan=plan,
@@ -843,33 +856,192 @@ class Publisher(Executor):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(text, encoding="utf-8")
             logger.info("publisher: wrote %d files to %s", len(files), out)
-        pr = PullRequestRef(
-            repo=STUB_REPO,
-            number=1,
-            url=f"https://github.com/{STUB_REPO}/pull/1",
-            branch=f"partner/{plan.partner_slug}",
-            draft=True,
-        )
+
+        branch = f"partner/{plan.partner_slug}-{uuid.uuid4().hex[:6]}"  # one branch per run, so re-runs never collide
+        started = time.monotonic()
+        try:
+            async with github("publisher") as gh:
+                issue = await gh.create_issue(
+                    f"Onboard {request.partner_name} ({request.partner_type})", _issue_body(request, contract, plan)
+                )
+                await gh.create_branch(branch)
+                await gh.push_files(
+                    branch, files, f"{request.partner_name}: adapter from the ERP Integrator ({verdict.verdict.lower()} by the review panel)"
+                )
+                number = await gh.create_draft_pr(
+                    f"{request.partner_name} adapter", _pr_body(request, plan, verdict, files, issue), branch
+                )
+                pr = PullRequestRef(
+                    repo=gh.repo,
+                    number=number,
+                    url=gh.pr_url(number),
+                    branch=branch,
+                    draft=True,
+                    issue_number=issue,
+                    issue_url=gh.issue_url(issue),
+                    files=len(files),
+                    stub=github_access_mode() == "stub",
+                )
+        except Exception as error:  # noqa: BLE001 - toolbox/GitHub: stop visibly, nothing half-merged
+            logger.exception("publisher failed")
+            await ctx.yield_output(
+                f"**publisher**: stopped ({type(error).__name__}): {error}\n\nThe reviewed code is in this run's "
+                "checkpoint; nothing was merged. Check the `tb-github-write` toolbox and start a new chat.\n\n"
+            )
+            return
         ctx.set_state(STATE_PR, pr.model_dump(mode="json"))
+        await ctx.yield_output(
+            f"**publisher**{' _(stub)_' if pr.stub else ''}: opened issue [#{pr.issue_number}]({pr.issue_url}) and draft PR "
+            f"[#{pr.number}]({pr.url}) on `{branch}`: {len(files)} files in one commit "
+            f"({time.monotonic() - started:.0f}s). CI is running.\n\n"
+        )
         await ctx.send_message(pr)
 
 
+def _issue_body(request: OnboardingRequest, contract: ContractSpec, plan: BuildPlan) -> str:
+    lines = [
+        f"**{request.partner_name}** ({request.partner_type}): {request.goal}",
+        "",
+        f"- Contract: `contract/{request.contract_file}`, {contract.title} v{contract.version} ({contract.direction})",
+    ]
+    if request.partner_contact:
+        lines.append(f"- Partner contact: {request.partner_contact}")
+    lines += [f"- Milestone: {m}" for m in request.milestones]
+    lines += ["", "### Operations"]
+    lines += [f"- `{op.method} {op.path}` (`{op.operation_id}`): {op.purpose}" for op in contract.operations]
+    if plan.gaps:
+        lines += ["", "### Gaps and the engineer's decisions"]
+        lines += [
+            f"- {'**Blocking.** ' if g.blocking else ''}{g.description} "
+            + (f"**Decision:** {g.decision}" if g.decision else f"Recommendation: {g.recommendation}")
+            for g in plan.gaps
+        ]
+    if plan.open_questions:
+        lines += ["", "### Open questions for the partner"] + [f"- {q}" for q in plan.open_questions]
+    if contract.certification:
+        lines += ["", "### Partner certification (after merge)"] + [f"- [ ] {c}" for c in contract.certification]
+    lines += ["", "_Opened by the ERP Integrator. The pull request that closes this issue carries the code._"]
+    return "\n".join(lines)
+
+
+def _pr_body(request: OnboardingRequest, plan: BuildPlan, verdict: PanelVerdict, files: dict[str, str], issue: int) -> str:
+    code = [f for a in verdict.artifacts for f in a.files]
+    tests = sum(len(a.tests) for a in verdict.artifacts)
+    blocking = [(n, f) for n in verdict.transcript for f in n.findings if f.blocking]
+    lines = [
+        f"Closes #{issue}",
+        "",
+        f"The {request.partner_name} adapter, generated by the ERP Integrator on the CRONUS adapter template. "
+        "**Draft until the integration engineer approves the merge in the agent's chat.**",
+        "",
+        f"- `partners/{request.partner_slug}/`: {len(files)} files; the builders wrote {len(code)} of them "
+        f"({sum(f.content.count(chr(10)) + 1 for f in code)} lines, {tests} tests).",
+        "- `integration.yaml`: field mappings, gaps, the engineer's decisions and the review record.",
+        "- Business Central names were checked against the live schema; no invented fields.",
+        "",
+        "### Work packages",
+    ]
+    lines += [f"- `{p.id}` {', '.join(f'`{o}`' for o in p.operation_ids)}: {p.summary}" for p in plan.packages]
+    lines += ["", f"### Review panel: {verdict.verdict} after {verdict.rounds} round(s)"]
+    lines += [
+        f"- R{n.round} `{n.reviewer}`: `{f.file}`: {f.issue}" + (f" _({f.standard})_" if f.standard else "")
+        for n, f in blocking[:10]
+    ]
+    if len(blocking) > 10:
+        lines.append(f"- ...and {len(blocking) - 10} more; all are in `integration.yaml`.")
+    lines += [f"- Author: {r}" for r in verdict.author_replies[:6]]
+    problems = [p for a in verdict.artifacts for p in a.problems]
+    if problems:
+        lines += ["", "### Code checks still failing"] + [f"- {p}" for p in problems]
+    lines += [
+        "",
+        "### Checks",
+        "`partner-ci` runs pytest (coverage of at least 85%) and gitleaks. The agent never runs this code; CI does.",
+    ]
+    return "\n".join(lines)
+
+
+_LOG_TIME = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z\s?")
+_FAILURE_LINE = re.compile(r"^(FAILED |ERROR |E\s{2,}|.*Required test coverage|.*leaks? found|.*WRN leaks)")
+
+
+def _failure_lines(log: str, limit: int = 8) -> list[str]:
+    """The lines of a CI log that say what failed: pytest's FAILED/ERROR summary, the first assertion
+    lines, the coverage gate and gitleaks' verdict."""
+    out: list[str] = []
+    for raw in log.splitlines():
+        line = _LOG_TIME.sub("", raw).rstrip()
+        if _FAILURE_LINE.match(line) and line not in out:
+            out.append(line[:300])
+    summary = [l for l in out if not l.startswith("E ")]
+    return (summary or out)[:limit]
+
+
 class TestMonitor(Executor):
-    """Waits for CI on the PR and summarises it. STUB (Phase 3)."""
+    """Waits for the partner-ci checks on the PR, then reports them. Failures become deviations, with
+    the failing lines from the job log, for the engineer at the merge gate. Read-only GitHub access."""
 
     @handler
-    async def watch(self, pr: PullRequestRef, ctx: WorkflowContext[TestReport]) -> None:
-        report = TestReport(
-            status="passed",
-            checks=[
-                CheckResult(name="pytest", conclusion="success", summary="Unit and endpoint tests pass."),
-                CheckResult(name="schemathesis", conclusion="success", summary="Responses conform to the contract."),
-                CheckResult(name="gitleaks", conclusion="success", summary="No secrets found."),
-            ],
-            deviations=[],
-        )
+    async def watch(self, pr: PullRequestRef, ctx: WorkflowContext[TestReport, str]) -> None:
+        started = time.monotonic()
+        try:
+            async with github("test_monitor") as gh:
+                runs = await self._wait(gh, pr, ctx, started)
+                checks: list[CheckResult] = []
+                deviations: list[str] = []
+                for name in CI_CHECKS:
+                    run = runs.get(name)
+                    if run is None or run.status != "completed":
+                        checks.append(CheckResult(name=name, conclusion="pending", summary="Still running.", url=run.url if run else ""))
+                        continue
+                    checks.append(CheckResult(name=name, conclusion=run.conclusion or "", summary=run.summary, url=run.url))
+                    if run.conclusion not in ("success", "skipped", "neutral"):
+                        try:
+                            lines = _failure_lines(await gh.job_log_tail(run.id))
+                        except Exception as error:  # noqa: BLE001 - the log is a bonus; the conclusion is what counts
+                            logger.warning("test_monitor: no log for %s: %s", name, error)
+                            lines = []
+                        deviations += [f"`{name}`: {l}" for l in lines] or [f"`{name}` {run.conclusion}: {run.url}"]
+        except Exception as error:  # noqa: BLE001
+            logger.exception("test_monitor failed")
+            checks, deviations = [], [f"Couldn't read CI ({type(error).__name__}): {error}"]
+
+        if checks and all(c.conclusion in ("success", "skipped", "neutral") for c in checks):
+            status = "passed"
+        elif any(c.conclusion not in ("success", "skipped", "neutral", "pending") for c in checks):
+            status = "failed"
+        else:
+            status = "pending"
+        report = TestReport(status=status, checks=checks, deviations=deviations, seconds=round(time.monotonic() - started))
         ctx.set_state(STATE_TESTS, report.model_dump(mode="json"))
+        await ctx.yield_output(
+            f"**test_monitor**: CI **{status}** after {report.seconds:.0f}s: "
+            + ", ".join(f"{c.name} {c.conclusion}" for c in checks)
+            + (f". {len(deviations)} deviation(s) for the engineer" if deviations else "")
+            + ".\n\n"
+        )
         await ctx.send_message(report)
+
+    @staticmethod
+    async def _wait(gh, pr: PullRequestRef, ctx: WorkflowContext, started: float) -> dict:  # noqa: ANN001
+        """Polls the PR's check runs until every CI check has completed, or CI_TIMEOUT_S passes.
+        One progress line per change keeps the stream (and the engineer) informed."""
+        last = None
+        while True:
+            latest: dict = {}
+            for run in await gh.check_runs(pr.number):  # newest run per check name (re-runs keep old ones)
+                if run.name not in latest or run.id > latest[run.name].id:
+                    latest[run.name] = run
+            state = tuple((n, latest[n].status, latest[n].conclusion) if n in latest else (n, "waiting", None) for n in CI_CHECKS)
+            if all(s == "completed" for _, s, _ in state) or time.monotonic() - started > CI_TIMEOUT_S:
+                return latest
+            if state != last:
+                await ctx.yield_output(
+                    f"**test_monitor**: {', '.join(f'{n} {c or s}' for n, s, c in state)} "
+                    f"({time.monotonic() - started:.0f}s)\n\n"
+                )
+                last = state
+            await asyncio.sleep(CI_POLL_S)
 
 
 # --------------------------------------------------------------------------- human in the loop
@@ -967,31 +1139,72 @@ def _approval_summary(ctx: WorkflowContext, report: TestReport) -> str:
         lines += ["", "**Code checks still failing:**"] + [f"- {p}" for p in problems]
     lines += [
         "",
-        f"**Pull request** _(stub)_: {pr.url} (draft). CI {report.status}: "
-        + ", ".join(f"{c.name} {c.conclusion}" for c in report.checks),
-        "",
-        "Reply **approve** to merge, or **reject** with notes.",
+        f"**Pull request**{' _(stub)_' if pr.stub else ''}: [#{pr.number}]({pr.url}) (draft), closes issue "
+        f"[#{pr.issue_number}]({pr.issue_url}). **CI {report.status}**: "
+        + ", ".join(f"[{c.name}]({c.url}) {c.conclusion}" if c.url else f"{c.name} {c.conclusion}" for c in report.checks),
     ]
+    lines += [f"- {d}" for d in report.deviations]
+    if report.status == "failed":
+        lines += ["", "CI failed, so GitHub's branch ruleset will refuse the merge even if you approve. Recommended: **reject** with notes."]
+    elif report.status == "pending":
+        lines += ["", "CI hasn't finished. If you approve, GitHub merges only once the required checks pass."]
+    lines += ["", "Reply **approve** to merge, or **reject** with notes."]
     return "\n".join(lines)
 
 
-# --------------------------------------------------------------------------- final step (stub)
+# --------------------------------------------------------------------------- final step
 
 
 class Release(Executor):
-    """Merges the PR, moves the board card, notifies people. STUB (Phase 3)."""
+    """After the engineer approves: marks the PR ready, squash-merges it and comments on the issue.
+    The merge closes the issue, and the project board moves both to Done by itself. GitHub's branch
+    ruleset (PR + green pytest and gitleaks) still applies: an approval can't merge a red build."""
 
     @handler
     async def release(self, approved: MergeApproved, ctx: WorkflowContext[Never, str]) -> None:
         request = OnboardingRequest.model_validate(ctx.get_state(STATE_REQUEST))
+        contract = ContractSpec.model_validate(ctx.get_state(STATE_CONTRACT))
         pr = PullRequestRef.model_validate(ctx.get_state(STATE_PR))
+        notes = approved.approver_notes.strip()
+        started = time.monotonic()
+        try:
+            async with github("release") as gh:
+                await gh.mark_ready(pr.number)
+                await gh.merge(
+                    pr.number,
+                    f"{request.partner_name} adapter (#{pr.number})",
+                    f"Approved by the integration engineer in the ERP Integrator.{f' Notes: {notes}' if notes else ''}",
+                )
+                await gh.comment(pr.issue_number, _release_comment(request, contract, pr, notes))
+        except Exception as error:  # noqa: BLE001 - e.g. the ruleset refusing a red build: report, don't retry
+            logger.exception("release failed")
+            await ctx.yield_output(
+                f"**release**: GitHub didn't merge [#{pr.number}]({pr.url}): {error}\n\nThe PR stays open; "
+                "nothing reached `main`.\n\n"
+            )
+            return
         note = ReleaseNote(
             partner=request.partner_name,
             pr_url=pr.url,
-            board_status="Partner Testing",
-            notifications=[f"{request.partner_name} integration team: ready for testing", "Integration engineer"],
+            board_status="Done",
+            notifications=[f"Issue #{pr.issue_number}: partner certification checklist"],
         )
         await ctx.yield_output(
-            f"**Merged** _(stub)_: {note.pr_url}. Board card moved to *{note.board_status}*."
-            + (f"\n\nApprover notes: _{approved.approver_notes}_" if approved.approver_notes else "")
+            f"**Merged**{' _(stub)_' if pr.stub else ''}: [#{pr.number}]({note.pr_url}) is on `main` "
+            f"({time.monotonic() - started:.0f}s). Issue [#{pr.issue_number}]({pr.issue_url}) is closed and the board "
+            f"moved it to *{note.board_status}*. Next: {request.partner_name} runs the certification scenarios "
+            "listed on the issue."
+            + (f"\n\nApprover notes: _{notes}_" if notes else "")
         )
+
+
+def _release_comment(request: OnboardingRequest, contract: ContractSpec, pr: PullRequestRef, notes: str) -> str:
+    lines = [f"Merged in #{pr.number} after the integration engineer's approval in the ERP Integrator."]
+    if notes:
+        lines += ["", f"> {notes}"]
+    lines += [
+        "",
+        f"**Next:** {request.partner_name} runs the certification scenarios from the contract "
+        f"({contract.title} v{contract.version}) against the test environment; tick them off above.",
+    ]
+    return "\n".join(lines)

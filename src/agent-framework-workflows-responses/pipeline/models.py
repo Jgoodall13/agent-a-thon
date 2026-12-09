@@ -261,27 +261,33 @@ class PanelVerdict(BaseModel):
 
 
 class PullRequestRef(BaseModel):
-    """publisher output: the draft PR in the integrations repo."""
+    """publisher output: the draft PR in the integrations repo, and the onboarding issue it closes."""
 
     repo: str
     number: int
     url: str
     branch: str
     draft: bool
+    issue_number: int = 0
+    issue_url: str = ""
+    files: int = 0
+    stub: bool = Field(default=False, description="True when GITHUB_ACCESS=stub: nothing was pushed.")
 
 
 class CheckResult(BaseModel):
     name: str
-    conclusion: Literal["success", "failure", "skipped"]
+    conclusion: str = Field(description="GitHub's conclusion: success, failure, cancelled, timed_out, ... or pending.")
     summary: str
+    url: str = ""
 
 
 class TestReport(BaseModel):
     """test_monitor output: CI results for the PR."""
 
-    status: Literal["passed", "failed"]
+    status: Literal["passed", "failed", "pending"]
     checks: list[CheckResult]
     deviations: list[str]
+    seconds: float = 0
 
 
 class MergeApproved(BaseModel):

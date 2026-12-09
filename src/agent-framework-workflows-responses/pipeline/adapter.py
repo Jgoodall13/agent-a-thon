@@ -263,6 +263,7 @@ on:
     branches: [main]
 permissions:
   contents: read
+  pull-requests: read  # gitleaks-action lists the PR's commits
 jobs:
   pytest:
     runs-on: ubuntu-latest
@@ -290,6 +291,7 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false  # read-only token; findings go to the job summary
 """
 
 
