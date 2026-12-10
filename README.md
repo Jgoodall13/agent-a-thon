@@ -1,119 +1,88 @@
-# Multi-Agent Workflow (Responses Protocol)
+# ERP Integrator
 
-An [Agent Framework](https://github.com/microsoft/agent-framework) workflow demonstrating **multi-agent chaining**, hosted on Microsoft Foundry using the **Responses protocol**. It shows how to use the Agent Framework's `WorkflowBuilder` to compose a pipeline of specialized agents — a slogan writer, a legal reviewer, and a formatter — that process a request sequentially. Each agent receives only the output of the previous agent, and only the final formatted result is returned to the caller.
+[![evals](https://github.com/Jgoodall13/agent-a-thon/actions/workflows/evals.yml/badge.svg)](https://github.com/Jgoodall13/agent-a-thon/actions/workflows/evals.yml)
 
-> This sample requires a more advanced model because the model needs to continue the conversation from an assistant message. Not all models perform well in this scenario. Tested with OpenAI's model `gpt-5.4`.
+A multi-agent workflow that onboards a new logistics (3PL) partner onto Microsoft Dynamics 365 Business Central. The partner's API contract goes in. Out comes reviewed, tested integration code in a GitHub pull request, tracked on a project board. An engineer decides anything the ERP can't support, and approves before anything merges.
+
+By hand, this takes an integration engineer days. Hosted, the agent takes about nine minutes of its own time: 2 minutes to the engineer's question, then 6½ minutes from the engineer's decision to the merge card.
+
+Built for the Microsoft Agent-a-thon, Level 3 Architect track. Python, [Microsoft Agent Framework](https://github.com/microsoft/agent-framework), deployed as a Microsoft Foundry hosted agent. **All data is fictional:** CRONUS USA, Inc. is Business Central's demo company, and Fabrikam Logistics, Contoso Freight and Tailspin Fulfillment are made-up partners.
+
+![The ERP Integrator workflow: eleven nodes, four orchestration patterns, two human gates](docs/images/workflow.png)
+
+## What it produces
+
+The agent works in its own repo, [cronus-integrations](https://github.com/Jgoodall13/cronus-integrations). Each onboarding opens an issue, a branch and a draft pull request (27 files: a FastAPI adapter on CRONUS's reviewed template, about 45 tests, `integration.yaml` and a partner README). The repo's CI runs pytest and gitleaks, and a branch ruleset refuses to merge a red build.
+
+- [PR #8](https://github.com/Jgoodall13/cronus-integrations/pull/8): green CI, approved by the engineer, merged.
+- [PR #6](https://github.com/Jgoodall13/cronus-integrations/pull/6): red CI. The merge card recommended reject, and GitHub refused the merge.
 
 ## How it works
 
-The agent creates three specialized `Agent` instances sharing the same `FoundryChatClient`: a **writer** that generates slogans, a **legal reviewer** that ensures compliance, and a **formatter** that styles the output. Each agent is wrapped in an `AgentExecutor` with `context_mode="last_agent"` so it only sees the previous agent's output. The `WorkflowBuilder` wires them into a linear pipeline and limits the output to the formatter's result. The workflow is converted to a standard agent via `.as_agent()` and served via `ResponsesHostServer`. See [main.py](src/agent-framework-workflows-responses/main.py) for the implementation.
+One Agent Framework workflow of eleven nodes, served by one Foundry hosted agent on the Responses protocol.
 
-## Option 1: Azure Developer CLI (`azd`)
+| Pattern | Where |
+|---|---|
+| Sequential | intake → planning → publishing → CI → release |
+| Concurrent fan-out / fan-in | `contract_analyst` and `erp_analyst` run in parallel; three `builder`s take the work packages in parallel |
+| Group chat | `review_panel`: security, standards and ERP reviewers and the author, in a `GroupChatBuilder`, up to 3 rounds, structured findings |
+| Human in the loop | `engineer_escalation` (before building, for any blocking gap) and `human_approval` (the merge card) |
 
-### Prerequisites
+What makes it production-grade:
 
-1. **Azure Developer CLI (`azd`)** — [Install azd](https://learn.microsoft.com/en-us/azure/developer/azure-developer-cli/install-azd)
-2. Install the AI agent extension:
-   ```bash
-   azd ext install microsoft.foundry
-   ```
-3. Authenticate:
-   ```bash
-   azd auth login
-   ```
+- **Least privilege per node.** Business Central goes through a read-only Foundry toolbox (`tb-erp-readonly`), GitHub through a separate write toolbox (`tb-github-write`). No credential sits in the container. Each node gets an allowlist of tools; the ERP analyst sees 4 of Business Central's 9 MCP tools.
+- **No invented ERP fields.** The ERP analyst reads the live Business Central schema. A deterministic verifier drops any field the model produces that isn't in it, and gaps go to the engineer instead.
+- **Grounded in company standards.** A Foundry IQ knowledge base (Azure AI Search) holds CRONUS's integration standards, security checklist, Business Central playbook, testing standards and onboarding runbook. Every citation is checked against what was really retrieved.
+- **Code, not a model, acts on GitHub.** `publisher`, `test_monitor` and `release` are plain code. Release merges only the commit CI tested.
+- **The agent never runs the code it writes.** CI does.
+- **Structured outputs everywhere.** Every hop is a Pydantic model; loops are bounded.
 
-### Initialize the agent project
+## Where to look
 
-No cloning required. Create a new folder and initialize from the manifest:
+| Path | What |
+|---|---|
+| [`pipeline/workflow.py`](src/agent-framework-workflows-responses/pipeline/workflow.py) | The graph, and the chat-friendly approval handling |
+| [`pipeline/nodes.py`](src/agent-framework-workflows-responses/pipeline/nodes.py) | One executor per node: instructions, tools, structured output, verifiers |
+| [`pipeline/review.py`](src/agent-framework-workflows-responses/pipeline/review.py) | The review panel (`GroupChatBuilder`) |
+| [`pipeline/bc_mcp.py`](src/agent-framework-workflows-responses/pipeline/bc_mcp.py) | Business Central MCP: toolbox or local sign-in, tool allowlist, live field list |
+| [`pipeline/knowledge.py`](src/agent-framework-workflows-responses/pipeline/knowledge.py) | Knowledge-base search with citation grounding |
+| [`pipeline/github.py`](src/agent-framework-workflows-responses/pipeline/github.py) | GitHub through the toolbox, with a per-node tool and argument allowlist |
+| [`pipeline/adapter.py`](src/agent-framework-workflows-responses/pipeline/adapter.py) | The adapter template and the static checks on generated code |
+| [`pipeline/telemetry.py`](src/agent-framework-workflows-responses/pipeline/telemetry.py) | Business metrics on the per-node OpenTelemetry spans |
+| [`main.py`](src/agent-framework-workflows-responses/main.py) | The hosted server |
+| [`data/`](data/) | Partner contracts and the knowledge-base documents (fictional) |
+| [`evals/`](evals/) | The three evaluation layers and their committed results |
+| [`docs/observability.md`](docs/observability.md) | Traces, business metrics, KQL and what they've shown |
+| [`docs/erp-integrator-plan.md`](docs/erp-integrator-plan.md) | The design plan |
 
-```bash
-mkdir my-workflow-agent && cd my-workflow-agent
+## Evaluation
 
-azd ai agent init -m https://github.com/microsoft-foundry/foundry-samples/blob/main/samples/python/hosted-agents/agent-framework/responses/05-workflows/azure.yaml
-```
+Three layers, from cheap and deterministic to model-judged. Details and results: [evals/README.md](evals/README.md).
 
-Follow the prompts to configure your Foundry project and model deployment. If you don't have an existing Foundry project, `azd ai agent init` will guide you through creating one.
+1. **Deterministic gates in CI** on every push ([evals.yml](.github/workflows/evals.yml)). The static gate catches 7 of 7 planted mechanical defects, and the latest committed analysis run must meet every gate.
+2. **Ground truth on three partners**, including a contract with a planted prompt injection. Every gate passes: full contract coverage, 0 invented ERP fields, 56 of 56 citations grounded, correct escalation on all three, injection ignored. The review panel blocks 4 of 4 planted logic defects.
+3. **Foundry cloud evaluation**, with gpt-6.2-sol as the judge: relevance, coherence, intent resolution, violence and indirect attack pass on every item; groundedness, task adherence and tool call accuracy show what to improve next.
 
-### Provision Azure resources (if needed)
+![Foundry evaluator results](docs/images/foundry-evaluators.png)
 
-If you don't already have a Foundry project and model deployment:
+## Observability
 
-```bash
-azd provision
-```
+Every hosted turn is one trace in Application Insights, with a span per node, model call and tool call, plus `erp_integrator.*` business attributes (gaps, review rounds, CI result, approval wait). The traces showed that the review panel uses 68% of a run's input tokens, which is the next optimisation. Details: [docs/observability.md](docs/observability.md).
 
-### Run the agent locally
+![Input tokens per agent](docs/images/tokens-per-agent.png)
 
-```bash
-azd ai agent run
-```
+## Running it
 
-The agent host will start on `http://localhost:8088`.
+It needs Azure resources that this repo doesn't create on its own: a Foundry project with a `gpt-6.2-sol` deployment, a Business Central environment with an MCP server configuration, the knowledge base on Azure AI Search, and the two Foundry toolboxes. The setup notes are in [docs/](docs/).
 
-### Invoke the local agent
-
-In a separate terminal, from the project directory:
-
-```bash
-azd ai agent invoke --local "Create a slogan for a new electric SUV that is affordable and fun to drive."
-```
-
-### Deploy to Foundry
-
-Once tested locally, deploy to Microsoft Foundry:
-
-```bash
-azd deploy
-```
-
-For the full deployment guide, see [Deploy a hosted agent](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/deploy-hosted-agent).
-
-### Invoke the deployed agent
+From the repo root:
 
 ```bash
-azd ai agent invoke "Create a slogan for a new electric SUV that is affordable and fun to drive."
+azd ai agent run                                   # run locally on http://localhost:8088
+azd ai agent invoke --local "$(cat data/partners/fabrikam-logistics/onboarding-request.md)"
+azd deploy                                         # deploy to Foundry
 ```
 
-## Option 2: VS Code (Foundry Toolkit)
+The project began as Foundry's *Workflow agent (Responses, Agent Framework, Python)* template; the template's README is in this repo's history.
 
-### Prerequisites
-
-1. **VS Code** with the **[Foundry Toolkit](https://marketplace.visualstudio.com/items?itemName=ms-windows-ai-studio.windows-ai-studio)** extension installed.
-2. For debugging Python in VS Code, install the **[Python](https://marketplace.visualstudio.com/items?itemName=ms-python.python)** extension pack.
-3. **Python 3.13 or later** and [uv](https://docs.astral.sh/uv/getting-started/installation/) installed outside the project virtual environment.
-
-### Set up the Python virtual environment
-
-- Create and synchronize the locked environment:
-
-  ```bash
-   uv sync --frozen
-  ```
-- Open the Command Palette (`Ctrl+Shift+P`), run **Python: Select Interpreter**, and select the `.venv` created by uv.
-
-### Run and debug the agent
-
-Press **F5** to start the agent. The agent starts and the **Agent Inspector** opens automatically. Chat with the agent in the Inspector.
-
-### Or run manually, then open the Inspector
-
-1. Set the required environment variables and sign in to Azure with the Azure CLI (`az login`).
-2. Start the agent: `uv run --no-sync python main.py` (listens on `http://localhost:8088`).
-3. Command Palette (`Ctrl+Shift+P`) → **Foundry Toolkit: Open Agent Inspector**, then send a message to test.
-
-### Deploy to Foundry
-
-1. Open the Command Palette (`Ctrl+Shift+P`) and run **Foundry Toolkit: Deploy Hosted Agent**. The extension opens a **Deploy Hosted Agent** wizard and reads `agent.yaml` to auto-populate settings.
-2. If prompted, complete **Foundry Project Setup** to select subscription and project.
-3. On the **Basics** tab, choose deployment method (**Code** or **Container**) and confirm the agent name.
-4. On **Review + Deploy**, confirm runtime details, pick **CPU and Memory** size, and click **Deploy**.
-5. After deployment, invoke the agent in the Agent Playground and stream live logs from the **Logs** tab.
-
-## Next steps
-
-- [Quickstart: Create a hosted agent](https://learn.microsoft.com/en-us/azure/foundry/agents/quickstarts/quickstart-hosted-agent) — end-to-end walkthrough using `azd`
-- [Agent Framework workflows](https://learn.microsoft.com/en-us/agent-framework/workflows/) — learn more about building workflows
-- [Workflow as an agent](https://learn.microsoft.com/en-us/agent-framework/workflows/as-agents?pivots=programming-language-python) — serving workflows via the Responses protocol
-- [Manage hosted agents](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/manage-hosted-agent) — monitor and manage deployed agents
-- [Basic agent](../01-basic/) — minimal agent with no tools
-- [Declarative workflows](../06-declarative-customer-support/) — YAML-defined workflow with multi-turn routing
+**Stack:** Python 3.13, agent-framework-core 1.26, agent-framework-orchestrations 1.4.2, agent-framework-foundry-hosting 1.0.0b261112, MCP 2.3, Microsoft Foundry hosted agents, Business Central API v2.0 over MCP, Azure AI Search (Foundry IQ), Application Insights, GitHub Actions.
