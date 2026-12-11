@@ -89,7 +89,7 @@ SLIDES: list[dict] = [
         "cls": "centered",
         "say": "This is ERP Integrator. When a new logistics partner signs on, an engineer spends days turning their API contract into a Business Central integration. ERP Integrator does it in under ten minutes: a multi-agent workflow built with Microsoft Agent Framework, hosted in Microsoft Foundry, with the engineer in charge.",
         "body": lambda: f"""
-<div class="author"><img src="{(ASSETS / 'jacob.png').as_uri()}"><div><b>Jacob Goodall</b><span>Architect and engineer<br>built with Claude Code</span></div></div>
+<div class="author"><img src="{(ASSETS / 'jacob.png').as_uri()}"><div><b>Jacob Goodall</b></div></div>
 <div class="kicker">Microsoft Agent-a-thon · Level 3 Architect track</div>
 <h1 class="hero">ERP Integrator</h1>
 <p class="tagline">A logistics partner's API contract in. A reviewed, tested Business Central integration out,<br>with the engineer in charge.</p>
