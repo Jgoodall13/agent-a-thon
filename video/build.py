@@ -46,6 +46,7 @@ CROP = {
     "actions": ("Screenshot 2026-12-10 182309.png", (365, 135, 2225, 870)),
     "bc_mcp": ("Screenshot 2026-12-10 182727.png", (165, 95, 2050, 1015)),
     "pr10_refused": ("last_shot.png", (245, 355, 1470, 1000)),
+    "agent_details": ("Screenshot 2026-12-10 182145.png", (32, 26, 2207, 462)),
 }
 
 
