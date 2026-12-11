@@ -209,3 +209,9 @@ Re-check these before recording; they vary a little from run to run.
 
 - The real PR on GitHub, CI running pytest and gitleaks, and the board card moving.
 - **Red CI as the safety net (hosted v8, Dec 9).** Both real runs so far: the builders' code passed, the panel's revisions broke one test, CI caught it, and test_monitor quoted the failing test on the merge card (`test_confirm_shipment_definite_action_rejection_can_retry`). Approving anyway → GitHub answers "405 Repository rule violations found: required status check pytest is failing", and the PR goes back to draft. *Show:* approve the red build on camera to prove the machine gate holds even when the human gate says yes. Talking point: the agent never runs code, so CI is its test oracle; a bounded CI fix loop is the natural next step (deliberately not built for the deadline).
+
+## Submission day (Dec 10)
+
+- **The guardrail fired live on the hosted agent (v10).** The panel rejected the build after 3 rounds (the standards reviewer refused code that depends on a custom Business Central API nobody has built), CI failed one test, and the merge card recommended reject. Jacob clicked Approve anyway: `release` marked PR #10 ready, GitHub's ruleset refused the merge, and the agent put it back to draft within 5 seconds (Foundry trace + PR #10 timeline). The playground showed a 400, but only because it couldn't draw the reply; the approval itself went through.
+- **The demo video is generated, not recorded.** `video/build.py` crops the screenshots (leaving out trace IDs and the subscription path), renders the slides with headless Edge, voices the narration with Azure AI Speech on our own Foundry resource (Entra auth, no keys), and assembles the MP4 with ffmpeg. Changing a line of narration is a 1-minute rebuild.
+

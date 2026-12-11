@@ -23,3 +23,5 @@ Thumbs.db
 .agents/
 .claude/skills/
 .claude/settings.local.json
+# Demo video build output (crops of screenshots, audio, MP4)
+video/out/
