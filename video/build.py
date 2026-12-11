@@ -45,6 +45,7 @@ CROP = {
     "issue9": ("Screenshot 2026-12-10 182233.png", (20, 30, 1395, 1030)),
     "actions": ("Screenshot 2026-12-10 182309.png", (365, 135, 2225, 870)),
     "bc_mcp": ("Screenshot 2026-12-10 182727.png", (165, 95, 2050, 1015)),
+    "pr10_refused": ("last_shot.png", (245, 355, 1470, 1000)),
 }
 
 
@@ -88,6 +89,7 @@ SLIDES: list[dict] = [
         "cls": "centered",
         "say": "This is ERP Integrator. When a new logistics partner signs on, an engineer spends days turning their API contract into a Business Central integration. ERP Integrator does it in under ten minutes: a multi-agent workflow built with Microsoft Agent Framework, hosted in Microsoft Foundry, with the engineer in charge.",
         "body": lambda: f"""
+<div class="author"><img src="{(ASSETS / 'jacob.png').as_uri()}"><div><b>Jacob Goodall</b><span>Architect and engineer<br>built with Claude Code</span></div></div>
 <div class="kicker">Microsoft Agent-a-thon · Level 3 Architect track</div>
 <h1 class="hero">ERP Integrator</h1>
 <p class="tagline">A logistics partner's API contract in. A reviewed, tested Business Central integration out,<br>with the engineer in charge.</p>
@@ -152,12 +154,8 @@ SLIDES: list[dict] = [
 <h2>Red CI: the agent recommends reject, and GitHub enforces it</h2>
 <div class="center">{shot("merge_card", 1800, 200, "The merge card", [(10, 126, 1030, 156)])}</div>
 <div class="row">
-  {shot("trace_release", 1100, 560, "Foundry trace of the approval turn", [(140, 151, 1565, 184), (196, 870, 1540, 1051)])}
-  <div class="col side">
-    <div class="note"><b>Engineer clicked Approve</b>on a red build, on purpose</div>
-    <div class="note"><b>release → merge_pull_request</b>refused by the branch ruleset (pytest is a required check)</div>
-    <div class="note"><b>Back to draft in 5 seconds</b>only the commit CI tested can ever merge</div>
-  </div>
+  {shot("trace_release", 840, 600, "Engineer clicks Approve: release → merge_pull_request is refused", [(140, 151, 1565, 184), (196, 870, 1540, 1051)])}
+  {shot("pr10_refused", 920, 600, "PR #10: ready for review, refused, back to draft in 5 seconds", [(5, 10, 760, 48), (5, 107, 660, 145), (22, 384, 1140, 428)])}
 </div>""",
     },
     {
@@ -196,7 +194,7 @@ SLIDES: list[dict] = [
 </div>
 <h1 class="hero small">Contract in. Reviewed, tested pull request out.<br>Engineer in charge.</h1>
 <div class="links">github.com/Jgoodall13/agent-a-thon<br>github.com/Jgoodall13/cronus-integrations</div>
-<div class="credits">All company and partner data is fictional (CRONUS USA, Inc.; Fabrikam Logistics). Narration: Azure AI Speech.</div>
+<div class="credits">All company and partner data is fictional (CRONUS USA, Inc.; Fabrikam Logistics). Built by Jacob Goodall with Claude Code. Narration: Azure AI Speech.</div>
 """,
     },
 ]
@@ -241,6 +239,10 @@ h2{font-size:46px;font-weight:600;letter-spacing:-.5px}
 .links{font-size:30px;color:#79c0ff;margin-top:34px;line-height:1.5;font-family:"Cascadia Code",Consolas,monospace}
 .credits{margin-top:auto;margin-bottom:40px;font-size:20px;color:#6e7a8a}
 body.centered{justify-content:center;padding-bottom:60px}
+.author{position:absolute;top:52px;right:64px;display:flex;align-items:center;gap:20px}
+.author img{width:136px;height:136px;border-radius:50%;object-fit:cover;border:3px solid #2f81f7;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.author b{display:block;font-size:28px;font-weight:600}
+.author span{display:block;font-size:19px;color:#8b98a9;line-height:1.35;margin-top:4px}
 body.centered .kicker{margin-top:0}
 body.centered .stack,body.centered .credits{position:absolute;left:64px;bottom:40px;margin:0}
 """
