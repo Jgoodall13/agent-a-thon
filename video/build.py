@@ -1,6 +1,9 @@
 """Build the ERP Integrator demo video: slides + Azure AI Speech narration -> MP4.
 
-    uv run --no-project --with pillow --with imageio-ffmpeg python video/build.py [crops|tts|slides|video|all]
+    uv run --no-project --with pillow --with imageio-ffmpeg python video/build.py [crops|tts|slides|video|all|captions]
+
+`captions` builds a second cut for social media: each slide scaled into the top of the frame, the narration
+burned in as captions in the band below (timed to the pauses in each slide's audio), plus an .srt file.
 
 Screenshots come from assets/ (not committed: the originals show IDs). Every crop below
 leaves out the trace header (trace and conversation IDs) and the metadata pane
@@ -29,6 +32,7 @@ RATE = "+10%"
 LEAD, TAIL, FADE = 0.35, 0.7, 0.3  # seconds of silence before/after each slide's narration, and the fade
 ACRONYMS = re.compile(r"\b(ERP|MCP|CI|API)\b")  # spelled out letter by letter
 SAY_AS = r'<say-as interpret-as="characters">\1</say-as>'
+CC, CC_SCALE = OUT / "cc", 0.87  # captioned cut: slide scaled to 87% at the top, captions in the band below
 
 # name: (source, (left, top, right, bottom) in source pixels)
 CROP = {
@@ -248,6 +252,14 @@ body.centered .kicker{margin-top:0}
 body.centered .stack,body.centered .credits{position:absolute;left:64px;bottom:40px;margin:0}
 """
 
+# The captioned cut: the slide's layout moves into a .stage scaled into the top of the frame; the background stays full-frame.
+CSS_CC = f"""
+body,body.centered{{padding:0;display:block}}
+.stage{{position:relative;width:1920px;height:1080px;padding:46px 64px 0;display:flex;flex-direction:column;gap:18px;
+ transform:scale({CC_SCALE});transform-origin:50% 0}}
+body.centered .stage{{justify-content:center;padding-bottom:60px}}
+"""
+
 
 def crops() -> None:
     from PIL import Image
@@ -294,43 +306,179 @@ def tts() -> None:
     print(f"total with pauses: {total:.1f}s ({int(total // 60)}:{total % 60:04.1f})")
 
 
-def slides() -> None:
-    SLIDES_DIR = SLIDE_DIR
-    SLIDES_DIR.mkdir(parents=True, exist_ok=True)
+def slides(captioned: bool = False) -> None:
+    folder = CC / "slides" if captioned else SLIDE_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    css = CSS + (CSS_CC if captioned else "")
     profile = OUT / "edge-profile"
     for i, slide in enumerate(SLIDES, 1):
-        page = SLIDES_DIR / f"s{i:02d}.html"
-        page.write_text(f"<!DOCTYPE html><html><head><meta charset='utf-8'><style>{CSS}</style></head>"
-                        f"<body class='{slide.get('cls', '')}'>{slide['body']()}</body></html>", encoding="utf-8")
-        png = SLIDES_DIR / f"s{i:02d}.png"
+        page = folder / f"s{i:02d}.html"
+        body = f"<div class='stage'>{slide['body']()}</div>" if captioned else slide["body"]()
+        page.write_text(f"<!DOCTYPE html><html><head><meta charset='utf-8'><style>{css}</style></head>"
+                        f"<body class='{slide.get('cls', '')}'>{body}</body></html>", encoding="utf-8")
+        png = folder / f"s{i:02d}.png"
         subprocess.run([EDGE, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
                         f"--user-data-dir={profile}", "--window-size=1920,1080", "--virtual-time-budget=3000",
                         f"--screenshot={png}", page.as_uri()], check=True, capture_output=True)
         print(f"slide {png.name}")
 
 
-def video() -> None:
+def video(captioned: bool = False) -> None:
     import imageio_ffmpeg
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-    SEGS.mkdir(parents=True, exist_ok=True)
+    slide_dir, segs = (CC / "slides", CC / "segments") if captioned else (SLIDE_DIR, SEGS)
+    segs.mkdir(parents=True, exist_ok=True)
     if "dur" not in SLIDES[0]:
         tts()
     listing = []
     for i, slide in enumerate(SLIDES, 1):
         d = LEAD + slide["dur"] + TAIL
-        seg = SEGS / f"s{i:02d}.mp4"
-        subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-loop", "1", "-framerate", "30", "-i", str(SLIDE_DIR / f"s{i:02d}.png"),
+        seg = segs / f"s{i:02d}.mp4"
+        # Captions are burned in after the fade; ffmpeg runs in OUT so the filter's paths have no drive colon.
+        burn = f",ass=cc/s{i:02d}.ass:fontsdir=cc/fonts" if captioned else ""
+        subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-loop", "1", "-framerate", "30", "-i", str(slide_dir / f"s{i:02d}.png"),
                         "-i", str(slide["wav"]), "-filter_complex",
-                        f"[0:v]scale=1920:1080,format=yuv420p,fade=t=in:st=0:d={FADE},fade=t=out:st={d - FADE:.3f}:d={FADE}[v];"
+                        f"[0:v]scale=1920:1080,format=yuv420p,fade=t=in:st=0:d={FADE},fade=t=out:st={d - FADE:.3f}:d={FADE}{burn}[v];"
                         f"[1:a]volume=5dB,adelay={int(LEAD * 1000)}:all=1,apad,atrim=0:{d:.3f},aformat=channel_layouts=stereo[a]",
                         "-map", "[v]", "-map", "[a]", "-t", f"{d:.3f}", "-r", "30", "-c:v", "libx264", "-preset", "medium",
-                        "-crf", "18", "-tune", "stillimage", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", str(seg)], check=True)
+                        "-crf", "18", "-tune", "stillimage", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", str(seg)],
+                       check=True, cwd=OUT)
         listing.append(f"file '{seg.as_posix()}'")
-    (SEGS / "list.txt").write_text("\n".join(listing), encoding="utf-8")
-    final = OUT / "erp-integrator-demo.mp4"
-    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(SEGS / "list.txt"),
+    (segs / "list.txt").write_text("\n".join(listing), encoding="utf-8")
+    final = OUT / ("erp-integrator-demo-captions.mp4" if captioned else "erp-integrator-demo.mp4")
+    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(segs / "list.txt"),
                     "-c", "copy", "-movflags", "+faststart", str(final)], check=True)
     print(f"video {final} ({final.stat().st_size / 1e6:.1f} MB)")
+
+
+# --- captions ---------------------------------------------------------------------------------------------
+
+NBSP = "\u00a0"  # glues the words of a phrase so no caption breaks inside it
+KEEP = ["pull request", "Business Central", "eighteen hundred", "Microsoft Agent Framework", "Microsoft Foundry",
+        "Foundry IQ", "GitHub Actions", "prompt injection", "merge card", "review panel", "Fabrikam Logistics'"]
+SOFT = {"and", "but", "so", "with", "that", "in", "on", "to", "for", "through", "against"}
+
+
+def _chunks(text: str, limit: int = 90) -> list[str]:
+    """Narration -> caption chunks: sentence by sentence; a long sentence splits at a comma, or before 'and', near the middle."""
+    for phrase in KEEP:
+        text = text.replace(phrase, phrase.replace(" ", NBSP))
+
+    def split(s: str) -> list[str]:
+        if len(s) <= limit:
+            return [s]
+        mid = len(s) / 2
+        cuts = [m.end() for m in re.finditer(r", ", s)] + [m.start() + 1 for m in re.finditer(r" (?=(?:and|but|so|with) )", s)]
+        cuts = [c for c in cuts if 20 <= c <= len(s) - 20]
+        if cuts:
+            cut = min(cuts, key=lambda c: abs(c - mid))
+        else:  # any space, preferring one before a word that starts a phrase
+            cut = min((m.start() + 1 for m in re.finditer(" ", s)),
+                      key=lambda c: abs(c - mid) - (12 if s[c:].split(" ", 1)[0] in SOFT else 0))
+        return split(s[:cut].strip()) + split(s[cut:].strip())
+
+    chunks = [c for sent in re.split(r"(?<=[.!?:]) +", text.strip()) for c in split(sent)]
+    merged: list[str] = []
+    for c in chunks:  # don't flash a fragment like "ERP Integrator:" on its own
+        if merged and len(merged[-1]) < 20 and len(merged[-1]) + len(c) < limit:
+            merged[-1] += " " + c
+        else:
+            merged.append(c)
+    return merged
+
+
+def _wrap(s: str, width: int = 46, most: int = 52) -> list[str]:
+    """One line, or two near-balanced ones, breaking after a comma or before 'and' where that keeps both lines short."""
+    if len(s) <= width:
+        return [s.replace(NBSP, " ")]
+    words = s.split(" ")
+    pairs = [(" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))]
+    short = [ab for ab in pairs if max(len(ab[0]), len(ab[1])) <= most] or pairs
+
+    def score(ab: tuple[str, str]) -> float:
+        a, b = ab
+        bonus = 8 if a[-1] in ",:" or b.split(" ", 1)[0] in SOFT else 0
+        return max(len(a), len(b)) - bonus
+    a, b = min(short, key=score)
+    return [a.replace(NBSP, " "), b.replace(NBSP, " ")]
+
+
+def _pauses(ffmpeg: str, wav: Path, dur: float) -> tuple[float, float, list[tuple[float, float]]]:
+    """(speech start, speech end, pauses inside the speech) from ffmpeg's silencedetect."""
+    err = subprocess.run([ffmpeg, "-hide_banner", "-i", str(wav), "-af", "silencedetect=noise=-45dB:d=0.12", "-f", "null", "-"],
+                         capture_output=True, text=True).stderr
+    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", err)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", err)] + [dur] * 2
+    gaps = list(zip(starts, ends))
+    s0 = gaps.pop(0)[1] if gaps and gaps[0][0] < 0.05 else 0.0
+    e0 = gaps.pop()[0] if gaps and gaps[-1][1] > dur - 0.05 else dur
+    return s0, e0, gaps
+
+
+def _ts(t: float, srt: bool) -> str:
+    ms = round(max(t, 0.0) * 1000)
+    if not srt:
+        ms = round(ms / 10) * 10  # ASS counts centiseconds
+    h, m, s, ms = ms // 3_600_000, ms // 60_000 % 60, ms // 1000 % 60, ms % 1000
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}" if srt else f"{h}:{m:02d}:{s:02d}.{ms // 10:02d}"
+
+
+ASS_HEAD = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: CC,Segoe UI Semibold,42,&H00F3EDE6,&H00FFFFFF,&H00110D0D,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,120,120,18,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+
+def captions() -> None:
+    """Time each caption chunk to the narration (snapping to pauses), then write per-slide .ass and one .srt."""
+    import shutil
+    import imageio_ffmpeg
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    (CC / "fonts").mkdir(parents=True, exist_ok=True)
+    shutil.copy(r"C:\Windows\Fonts\seguisb.ttf", CC / "fonts" / "seguisb.ttf")
+    if "dur" not in SLIDES[0]:
+        tts()
+    srt, n, offset = [], 0, 0.0
+    for i, slide in enumerate(SLIDES, 1):
+        chunks = _chunks(slide["say"])
+        s0, e0, gaps = _pauses(ffmpeg, slide["wav"], slide["dur"])
+        times, t = [s0], s0
+        for k in range(1, len(chunks)):
+            est = t + (e0 - t) * len(chunks[k - 1]) / sum(len(c) for c in chunks[k - 1:])
+            ends_sentence = chunks[k - 1][-1] in ".!?:"
+            # The voice pauses only at punctuation; a cut elsewhere (before "that") stays at the estimate.
+            near = [g for g in gaps if (g[0] + g[1]) / 2 > t + 0.4 and abs((g[0] + g[1]) / 2 - est) < 1.5] \
+                if chunks[k - 1][-1] in ",.!?:" else []
+            if near:  # nearest pause, favouring long pauses at a sentence end
+                g = min(near, key=lambda g: abs((g[0] + g[1]) / 2 - est) - (1.5 * (g[1] - g[0]) if ends_sentence else 0))
+                b = (g[0] + g[1]) / 2
+            else:
+                b = est
+            print(f"  s{i:02d} cut {k}: estimate {est:5.2f}s -> {b:5.2f}s {'(pause)' if near else '(no pause found)'}")
+            times.append(b)
+            t = b
+        times.append(e0 + 0.4)
+        events = []
+        for k, c in enumerate(chunks):
+            start, end = LEAD + times[k] - (0.1 if k == 0 else 0.0), LEAD + times[k + 1]
+            lines = _wrap(c)
+            events.append(f"Dialogue: 0,{_ts(start, False)},{_ts(end, False)},CC,,0,0,0,," + r"\N".join(lines))
+            n += 1
+            srt += [str(n), f"{_ts(offset + start, True)} --> {_ts(offset + end, True)}", *lines, ""]
+        (CC / f"s{i:02d}.ass").write_text(ASS_HEAD + "\n".join(events) + "\n", encoding="utf-8")
+        offset += LEAD + slide["dur"] + TAIL
+    (OUT / "erp-integrator-demo.srt").write_text("\n".join(srt), encoding="utf-8")
+    print(f"captions: {n} cues, {OUT / 'erp-integrator-demo.srt'}")
 
 
 def script() -> None:
@@ -350,4 +498,9 @@ if __name__ == "__main__":
         slides()
     if step in ("video", "all"):
         video()
+    if step == "captions":
+        tts()
+        slides(captioned=True)
+        captions()
+        video(captioned=True)
     script()
